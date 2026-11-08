@@ -1,0 +1,16 @@
+# Existing Cloudflare Pages project; downloaded configuration, updated for Vite.
+name = "blackout-game"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-11-08"
+
+[[d1_databases]]
+database_id = "5ea640b0-f961-43f0-ada0-fa7322abfe24"
+binding = "DB"
+database_name = "blackout-leaderboard"
+migrations_dir = "migrations"
+
+[[env.production.d1_databases]]
+database_id = "5ea640b0-f961-43f0-ada0-fa7322abfe24"
+binding = "DB"
+database_name = "blackout-leaderboard"
+migrations_dir = "migrations"

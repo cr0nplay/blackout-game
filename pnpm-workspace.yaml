@@ -1,0 +1,7 @@
+allowBuilds:
+  esbuild: true
+  workerd: true
+minimumReleaseAgeExclude:
+  - '@rollup/rollup-android-arm-eabi@4.68.0'
+  - '@rollup/rollup-android-x64@4.68.0'
+  - '@rollup/rollup-linux-x64-gnu@4.68.0'
