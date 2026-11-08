@@ -27,7 +27,12 @@ test('production build requires a nickname and live ranked session, and excludes
   await expect(page.locator('#pause-modal')).toBeHidden();
   errors.length = 0; // The failed fetch above is the scenario under test.
   await page.route('**/api/config', route => route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({rulesVersion:RULES_VERSION,turnstileRequired:false,turnstileSiteKey:null})}));
-  await page.route('**/api/sessions', route => route.fulfill({status:201,contentType:'application/json',body:JSON.stringify({sessionId:'cc04df1d-09be-4570-977d-2990b0c9259a',seed:2026,rulesVersion:RULES_VERSION,expiresAt:'2099-11-08T16:00:00Z'})}));
+  let sessionRules = 'incompatible-rules';
+  await page.route('**/api/sessions', route => route.fulfill({status:201,contentType:'application/json',body:JSON.stringify({sessionId:'cc04df1d-09be-4570-977d-2990b0c9259a',seed:2026,rulesVersion:sessionRules,expiresAt:'2099-11-08T16:00:00Z'})}));
+  await page.locator('#play').click();
+  await expect(page.locator('#toast')).toContainText('Версія правил змінилася');
+  await expect(page.locator('#menu')).toBeVisible();
+  sessionRules = RULES_VERSION;
   await page.locator('#play').click();
   await expect(page.locator('#ranking-run-status')).toContainText('ОНЛАЙН');
   await expect(page.locator('#modal-layer')).toBeHidden();

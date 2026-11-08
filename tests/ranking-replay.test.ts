@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { GameEngine } from '../src/game/engine';
 import { EventDirector } from '../src/systems/events';
 import { seededRandom, SevenBag } from '../src/game/pieces';
-import { createReplayCheckpoint, ReplayError, ReplayRecorder, REPLAY_CHUNK_SIZE, REPLAY_LIMITS, RULES_VERSION, verifyReplay, verifyReplayChunk, type ReplayCheckpoint, type ReplayResult } from '../src/ranking/replay';
+import { createReplayCheckpoint, ReplayError, ReplayRecorder, REPLAY_CHUNK_SIZE, REPLAY_LIMITS, RULES_VERSION, PREVIOUS_RULES_VERSION, verifyReplay, verifyReplayChunk, type ReplayCheckpoint, type ReplayResult } from '../src/ranking/replay';
 
 /** Independent browser-style driver: it never invokes verifier helpers. */
 function completedRun(seed = 42, options: { natural?: boolean; dismiss?: boolean; dt?: number } = {}) {
@@ -42,6 +42,7 @@ function completedRun(seed = 42, options: { natural?: boolean; dismiss?: boolean
       tape.push(operation); engine.move(operation === -1 ? -1 : 1); engineEvents();
       tape.push(-3); engine.rotate(); engineEvents();
       tape.push(-4); engine.softDrop(); engineEvents();
+      if (engine.gameOver) break;
       tape.push(-5); engine.hardDrop(); engineEvents();
     }
   }
@@ -59,7 +60,7 @@ describe('server replay verification', () => {
     const run = completedRun();
     expect(run.result.score).toBeGreaterThan(0);
     expect(verifyReplay(42, run.tape, run.result)).toEqual(run.result);
-    expect(RULES_VERSION).toBe('blackout-2.1-replay-1');
+    expect(RULES_VERSION).toBe('blackout-2.1-replay-2');
   });
 
   it('replays natural scheduled obstacles, emergencies and crew garbage', () => {
@@ -131,6 +132,34 @@ function chunked(seed: number, tape: number[], claimed?: ReplayResult, size = RE
 }
 
 describe('incremental server-owned replay checkpoints', () => {
+  it('finishes replay-1 checkpoints with the original soft drop and 450ms resettable ground delay', () => {
+    let checkpoint = createReplayCheckpoint(42, PREVIOUS_RULES_VERSION);
+    checkpoint.engine.active = { type: 'O', rotation: 0, x: 4, y: 21 };
+    const next = (tape: number[]) => {
+      checkpoint = JSON.parse(JSON.stringify(verifyReplayChunk(42, checkpoint, tape, false).checkpoint));
+      expect(checkpoint.rulesVersion).toBe(PREVIOUS_RULES_VERSION);
+    };
+    next([-4]);
+    expect(checkpoint.engine.active?.y).toBe(22);
+    expect(checkpoint.engine.score).toBe(1);
+    expect(checkpoint.engine.board.flat().filter(Boolean)).toHaveLength(0);
+    next([-4, 100, 100, 100, 100, 49]);
+    expect(checkpoint.engine.lockElapsed).toBe(449);
+    expect(checkpoint.engine.board.flat().filter(Boolean)).toHaveLength(0);
+    next([-1, 100, 100, 100, 100, 49]);
+    expect(checkpoint.engine.lockResets).toBe(1);
+    expect(checkpoint.engine.lockElapsed).toBe(449);
+    expect(checkpoint.engine.board.flat().filter(Boolean)).toHaveLength(0);
+    next([1]);
+    expect(checkpoint.engine.board.flat().filter(Boolean)).toHaveLength(4);
+    expect(checkpoint.engine.score).toBe(1);
+
+    const current = createReplayCheckpoint(42);
+    current.engine.active = { type: 'O', rotation: 0, x: 4, y: 21 };
+    expect(verifyReplayChunk(42, current, [-4], false).checkpoint.engine.board.flat().filter(Boolean)).toHaveLength(4);
+    expect(() => createReplayCheckpoint(42, 'unknown')).toThrow('invalid_checkpoint');
+  });
+
   it('matches a full replay across JSON round trips and arbitrary chunk boundaries', () => {
     for (const size of [1, 7, 250]) {
       const run = completedRun();

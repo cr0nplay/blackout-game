@@ -78,12 +78,23 @@ describe('game-time readable dialogue', () => {
     expect(event.defaultPrevented).toBe(true);
   });
 
-  it('keeps Space on an already revealed dialogue from reaching game controls',()=>{
+  it('lets Space reach game controls after a dialogue is revealed',()=>{
     const writer=new Typewriter();const element=node();
     writer.show(element,'Текст уже прочитано.',{speed:0});
     const event=new Event('keydown',{cancelable:true});Object.defineProperty(event,'key',{value:' '});
     element.dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(true);
+    expect(event.defaultPrevented).toBe(false);
     expect(element.textContent).toBe('Текст уже прочитано.');
+  });
+
+  it('reserves Space for gameplay during an active line while Enter can still reveal it', () => {
+    const writer = new Typewriter(); const element = node();
+    writer.show(element, 'Репліка під час гри.', { speed: 10, spaceReveals: false });
+    const space = new Event('keydown', { cancelable: true }); Object.defineProperty(space, 'key', { value: ' ' });
+    element.dispatchEvent(space);
+    expect(space.defaultPrevented).toBe(false); expect(writer.isTyping(element)).toBe(true);
+    const enter = new Event('keydown', { cancelable: true }); Object.defineProperty(enter, 'key', { value: 'Enter' });
+    element.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(true); expect(writer.isTyping(element)).toBe(false);
   });
 });

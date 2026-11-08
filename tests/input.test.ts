@@ -52,6 +52,38 @@ describe('InputController', () => {
     expect(actions).toHaveLength(3);
   });
 
+  it('gives the latest horizontal key priority and restores the other after a fresh delay', () => {
+    dispatch(surface, 'keydown', { code: 'ArrowLeft' });
+    input.update(100);
+    dispatch(surface, 'keydown', { code: 'ArrowRight' });
+    input.update(100); input.update(BALANCE.repeatDelayMs - 100);
+    input.update(BALANCE.repeatIntervalMs);
+    expect(actions).toEqual(['left', 'right', 'right', 'right']);
+    dispatch(surface, 'keyup', { code: 'ArrowRight' });
+    input.update(100);
+    expect(actions).toHaveLength(4);
+    input.update(BALANCE.repeatDelayMs - 100);
+    expect(actions).toEqual(['left', 'right', 'right', 'right', 'left']);
+    dispatch(surface, 'keyup', { code: 'ArrowLeft' });
+    input.update(100);
+    expect(actions).toHaveLength(5);
+  });
+
+  it('shares one movement cadence across a keyboard key and same-direction touch', () => {
+    dispatch(button, 'pointerdown', { pointerId: 3, pointerType: 'touch', button: 0 });
+    input.update(100);
+    dispatch(surface, 'keydown', { code: 'ArrowLeft' });
+    expect(actions).toEqual(['left']);
+    input.update(BALANCE.repeatDelayMs - 100);
+    expect(actions).toEqual(['left', 'left']);
+    dispatch(surface, 'keyup', { code: 'ArrowLeft' });
+    input.update(BALANCE.repeatIntervalMs);
+    expect(actions).toEqual(['left', 'left', 'left']);
+    dispatch(surface, 'pointerup', { pointerId: 3 });
+    input.update(100);
+    expect(actions).toHaveLength(3);
+  });
+
   it('supports rotation while a pointer holds movement and releases outside the button', () => {
     dispatch(button, 'pointerdown', { pointerId: 3, pointerType: 'touch', button: 0 });
     dispatch(surface, 'keydown', { code: 'ArrowUp', repeat: false });
@@ -77,7 +109,7 @@ describe('InputController', () => {
     dispatch(button, 'pointerdown', { pointerId: 2, pointerType: 'touch', button: 0 });
     dispatch(surface, 'pointercancel', { pointerId: 1 });
     input.update(100); input.update(BALANCE.repeatDelayMs - 100);
-    expect(actions).toEqual(['left', 'left', 'left']);
+    expect(actions).toEqual(['left', 'left']);
     expect(button.classes.has('is-held')).toBe(true);
     dispatch(surface, 'pointerup', { pointerId: 2 });
     expect(button.classes.size).toBe(0);
@@ -105,6 +137,24 @@ describe('InputController', () => {
     const event = dispatch(surface, 'keydown', { code: 'Space', target });
     expect(event.defaultPrevented).toBe(false);
     expect(actions).toEqual([]);
+  });
+
+  it('hard drops with Space even when a gameplay rotate button has focus', () => {
+    const rotateButton = { dataset: { action: 'rotate' }, closest: () => null, getClientRects: () => [{}] };
+    const target = { closest: (selector: string) => selector === 'button, a' ? rotateButton : null };
+    const event = dispatch(surface, 'keydown', { code: 'Space', target });
+    expect(event.defaultPrevented).toBe(true);
+    expect(actions).toEqual(['hard']);
+    dispatch(surface, 'keyup', { code: 'Space', target });
+    dispatch(surface, 'keydown', { code: 'Space', target });
+    expect(actions).toEqual(['hard', 'hard']);
+  });
+
+  it('preserves native keyboard activation of gameplay controls with Enter', () => {
+    dispatch(button, 'click', { detail: 0 });
+    expect(actions).toEqual(['left']);
+    input.update(100); input.update(100);
+    expect(actions).toEqual(['left']);
   });
 
   it('does not replay stale input or leave listeners after destroy', () => {

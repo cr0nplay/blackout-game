@@ -1,6 +1,6 @@
 import { UI_BALANCE } from '../game/config';
 
-interface TextOptions { speed?: number; onComplete?: () => void }
+interface TextOptions { speed?: number; onComplete?: () => void; spaceReveals?: boolean }
 interface Entry {
   characters: string[];
   visible: number;
@@ -39,9 +39,9 @@ export class Typewriter {
       click: event => { if (this.isTyping(element)) { event.stopPropagation(); this.reveal(element); } },
       key: event => {
         const keyboard = event as KeyboardEvent;
-        if (keyboard.key === 'Enter' || keyboard.key === ' ') {
+        if (this.isTyping(element) && (keyboard.key === 'Enter' || keyboard.key === ' ' && options.spaceReveals !== false)) {
           event.preventDefault(); event.stopPropagation();
-          if(this.isTyping(element))this.reveal(element);
+          this.reveal(element);
         }
       },
     };

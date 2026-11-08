@@ -105,7 +105,7 @@ function playDispatcher(id='dispatcher'){
   void dispatcherMedia.play(id).then(ok=>{if(generation!==mediaGeneration)return;$('.dispatcher-portrait').classList.toggle('has-media',ok);if(state!=='playing')dispatcherMedia.pause();});
 }
 function showDispatcher(line:string,animation='dispatcher_shrug'){
-  writer.show($('#dispatcher-line'),`«${line}»`,{speed:settings.textSpeed}); voice(line); playDispatcher(animation);
+  writer.show($('#dispatcher-line'),`«${line}»`,{speed:settings.textSpeed,spaceReveals:false}); voice(line); playDispatcher(animation);
 }
 function start(mode:'play'|'demo'=gameMode,online:OnlineSession|null=null){
   startVersion++;startPending=false;
@@ -137,8 +137,9 @@ async function requestStart(mode:'play'|'demo'=gameMode){
     if(config.rulesVersion!==RULES_VERSION)throw new Error('Оновіть сторінку, щоб зіграти в глобальний рейтинг.');
     let token:string|undefined;
     if(config.turnstileRequired){openRanking();token=await ranking.getTurnstileToken(config);}
-    online=await rankingClient.startSession(token);
-    if(online.rulesVersion!==RULES_VERSION)throw new Error('Версія правил змінилася. Оновіть сторінку.');
+    const candidate=await rankingClient.startSession(token);
+    if(candidate.rulesVersion!==RULES_VERSION)throw new Error('Версія правил змінилася. Оновіть сторінку.');
+    online=candidate;
   }catch(error:unknown){notice=error instanceof Error?error.message:'Мережа недоступна. Партію не розпочато.';}
   if(version!==startVersion)return;
   if(!online){
@@ -192,7 +193,7 @@ function say(resident=true,blackout=false){
   if(!resident){showDispatcher(dialogue.nextDispatcher());return '';}
   if(!$('#resident-bubble').hidden)return $('#resident-bubble').dataset.fullText??$('#resident-bubble').textContent??'';
   const line=dialogue.nextResident(blackout);$('#resident-bubble').hidden=false;$('#resident').classList.add('visible');
-  bubbleRemaining=0;writer.show($('#resident-bubble'),line,{speed:settings.textSpeed,onComplete:()=>{bubbleRemaining=Math.max(UI_BALANCE.textReadHoldMs,Array.from(line).length/UI_BALANCE.textReadCharsPerSecond*1000);}});voice(line);
+  bubbleRemaining=0;writer.show($('#resident-bubble'),line,{speed:settings.textSpeed,spaceReveals:false,onComplete:()=>{bubbleRemaining=Math.max(UI_BALANCE.textReadHoldMs,Array.from(line).length/UI_BALANCE.textReadCharsPerSecond*1000);}});voice(line);
   const apartment=Math.floor(Math.random()*3);$('#district-scene').dataset.apartment=String(apartment);
   if($('#district-scene').getClientRects().length&&!settings.reducedEffects){
     const generation=mediaGeneration;
@@ -324,7 +325,7 @@ function interactDispatcher(){
 function interactCrew(){
   if(state!=='playing'||director.current?.kind!=='crew')return;const reaction=characters.crew();
   if(!reaction){writer.reveal($('#crew-reply'));return;}
-  $('#crew-reply').hidden=false;crewReplyRemaining=0;writer.show($('#crew-reply'),reaction.text,{speed:settings.textSpeed,onComplete:()=>{crewReplyRemaining=UI_BALANCE.textReadHoldMs;}});voice(reaction.text);
+  $('#crew-reply').hidden=false;crewReplyRemaining=0;writer.show($('#crew-reply'),reaction.text,{speed:settings.textSpeed,spaceReveals:false,onComplete:()=>{crewReplyRemaining=UI_BALANCE.textReadHoldMs;}});voice(reaction.text);
 }
 function tick(dt:number){
   if(document.hidden)return;

@@ -6,7 +6,7 @@ import migration from '../migrations/0001_leaderboard.sql?raw';
 import checkpointMigration from '../migrations/0002_verification_checkpoints.sql?raw';
 import { handleApi, normalizeNickname, type D1Database, type D1Result, type D1Statement, type RankingEnv } from '../server/api';
 import { GameEngine } from '../src/game/engine';
-import { RULES_VERSION } from '../src/ranking/replay';
+import { PREVIOUS_RULES_VERSION, RULES_VERSION } from '../src/ranking/replay';
 
 class LocalD1 implements D1Database {
   sqlite = new DatabaseSync(':memory:');
@@ -69,6 +69,30 @@ function complete(seed: number, prefixTicks = 0) {
     if (!engine.gameOver) { tape.push(-5); engine.hardDrop(); engine.drainEvents(); }
   }
   return { tape, durationMs, score: engine.score, lines: engine.lines, maxCombo: engine.maxCombo };
+}
+/** Browser-style replay-1 driver with the frozen pre-fix placement rules. */
+function completeLegacy(seed: number) {
+  const engine = new GameEngine(seed, { lockDelayMs: 450, maxLockResets: 15, softDropLocks: false });
+  const tape: number[] = [];
+  let durationMs = 0;
+  const tick = (dt: number) => { tape.push(dt); durationMs += dt; engine.update(dt); engine.drainEvents(); };
+  engine.drainEvents();
+  let moved = true;
+  while (moved) { tape.push(-4); moved = engine.softDrop(); engine.drainEvents(); }
+  tick(100); tick(100); tick(100);
+  const splitAt = tape.length;
+  expect(engine.snapshot().lockElapsed).toBe(300);
+  expect(engine.board.flat().filter(Boolean)).toHaveLength(0);
+  tape.push(-2); expect(engine.move(1)).toBe(true);
+  expect(engine.lockResets).toBe(1);
+  tape.push(-4); expect(engine.softDrop()).toBe(false);
+  tick(100); tick(100); tick(100);
+  tape.push(-5); engine.hardDrop(); engine.drainEvents();
+  while (!engine.gameOver) {
+    tick(100);
+    if (!engine.gameOver) { tape.push(-5); engine.hardDrop(); engine.drainEvents(); }
+  }
+  return { tape, splitAt, durationMs, score: engine.score, lines: engine.lines, maxCombo: engine.maxCombo };
 }
 async function insertAttempt(player: Credentials, score: number, date: number, suffix = '') {
   const id = crypto.randomUUID();
@@ -149,6 +173,50 @@ describe('D1-backed ranking API', () => {
     expect(db.sqlite.prepare('SELECT used_at FROM game_sessions WHERE id=?').get(session.sessionId).used_at).toBe(now);
     const attempt = db.sqlite.prepare('SELECT * FROM attempts').get();
     expect(attempt.replay_hash).toHaveLength(64); expect(attempt.duration_ms).toBe(run.durationMs);
+  });
+
+  it('accepts an already-started replay-1 session after deployment, using the database rules only', async () => {
+    const player = await register(), session = await start(player), run = completeLegacy(42);
+    db.sqlite.prepare('UPDATE game_sessions SET seed=?,rules_version=? WHERE id=?').run(42, PREVIOUS_RULES_VERSION, session.sessionId);
+    now += run.durationMs + 1000;
+    const result = await request('results', { player, body: { sessionId: session.sessionId, ...run, rulesVersion: RULES_VERSION, checkpoint: { rulesVersion: RULES_VERSION } } });
+    expect(result.response.status).toBe(201);
+    expect(result.data.result.score).toBe(run.score);
+    const stored = db.sqlite.prepare('SELECT rules_version,verification_state FROM game_sessions WHERE id=?').get(session.sessionId);
+    expect(stored.rules_version).toBe(PREVIOUS_RULES_VERSION);
+    expect(JSON.parse(stored.verification_state).rulesVersion).toBe(PREVIOUS_RULES_VERSION);
+    expect(db.sqlite.prepare('SELECT rules_version FROM attempts WHERE session_id=?').get(session.sessionId).rules_version).toBe(PREVIOUS_RULES_VERSION);
+
+    const current = await start(player);
+    expect(current.rulesVersion).toBe(RULES_VERSION);
+    db.sqlite.prepare('UPDATE game_sessions SET seed=? WHERE id=?').run(42, current.sessionId);
+    now += run.durationMs + 1000;
+    const spoofed = await request('results', { player, body: { sessionId: current.sessionId, ...run, rulesVersion: PREVIOUS_RULES_VERSION, checkpoint: { rulesVersion: PREVIOUS_RULES_VERSION } } });
+    expect(spoofed.response.status).toBe(422);
+    expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM attempts WHERE session_id=?').get(current.sessionId).n).toBe(0);
+  });
+
+  it('resumes persisted replay-1 checkpoints and rejects a checkpoint whose version differs from its session', async () => {
+    const player = await register(), session = await start(player), run = completeLegacy(42);
+    db.sqlite.prepare('UPDATE game_sessions SET seed=?,rules_version=? WHERE id=?').run(42, PREVIOUS_RULES_VERSION, session.sessionId);
+    now += run.durationMs + 1000;
+    const first = await request('results', { player, body: { sessionId: session.sessionId, sequence: 0, final: false, tape: run.tape.slice(0, run.splitAt), rulesVersion: RULES_VERSION } });
+    expect(first.data).toEqual({ accepted: false, sequence: 1 });
+    const persisted = db.sqlite.prepare('SELECT verification_state FROM game_sessions WHERE id=?').get(session.sessionId).verification_state;
+    const checkpoint = JSON.parse(persisted);
+    expect(checkpoint.rulesVersion).toBe(PREVIOUS_RULES_VERSION);
+    expect(checkpoint.engine.lockElapsed).toBe(300);
+    expect(checkpoint.engine.board.flat().filter(Boolean)).toHaveLength(0);
+    const body = { sessionId: session.sessionId, ...run, sequence: 1, final: true, tape: run.tape.slice(run.splitAt) };
+    db.sqlite.prepare('UPDATE game_sessions SET verification_state=? WHERE id=?').run(JSON.stringify({ ...checkpoint, rulesVersion: RULES_VERSION }), session.sessionId);
+    const mismatch = await request('results', { player, body });
+    expect(mismatch.response.status).toBe(422);
+    expect(mismatch.data.error.code).toBe('invalid_checkpoint');
+    db.sqlite.prepare('UPDATE game_sessions SET verification_state=? WHERE id=?').run(persisted, session.sessionId);
+    const final = await request('results', { player, body });
+    expect(final.response.status).toBe(201);
+    expect(final.data.result.score).toBe(run.score);
+    expect(JSON.parse(db.sqlite.prepare('SELECT verification_state FROM game_sessions WHERE id=?').get(session.sessionId).verification_state).rulesVersion).toBe(PREVIOUS_RULES_VERSION);
   });
 
   it('rejects forged totals, unfinished tapes, illegal actions and impossible wall-clock time', async () => {

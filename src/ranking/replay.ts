@@ -2,7 +2,19 @@ import { GameEngine, type GameEngineSnapshot } from '../game/engine';
 import { EventDirector, type EventDirectorSnapshot } from '../systems/events';
 
 /** A session is bound to this exact scoring and event implementation. */
-export const RULES_VERSION = 'blackout-2.1-replay-1';
+export const RULES_VERSION = 'blackout-2.1-replay-2';
+/** Finish sessions created before the placement fix with their original rules. */
+export const PREVIOUS_RULES_VERSION = 'blackout-2.1-replay-1';
+export function isSupportedRulesVersion(version: string): boolean {
+  return version === RULES_VERSION || version === PREVIOUS_RULES_VERSION;
+}
+
+function replayEngine(seed: number, rulesVersion: string): GameEngine {
+  if (!isSupportedRulesVersion(rulesVersion)) throw new ReplayError('invalid_checkpoint');
+  return rulesVersion === PREVIOUS_RULES_VERSION
+    ? new GameEngine(seed, { lockDelayMs: 450, maxLockResets: 15, softDropLocks: false })
+    : new GameEngine(seed);
+}
 /** A small bounded request fits verification into separate Free-plan invocations. */
 export const REPLAY_CHUNK_SIZE = 250;
 export const REPLAY_LIMITS = {
@@ -135,12 +147,12 @@ function completedResult(engine: GameEngine, elapsedMs: number, claimed?: Replay
   return result;
 }
 
-export function createReplayCheckpoint(seed: number): ReplayCheckpoint {
+export function createReplayCheckpoint(seed: number, rulesVersion: string = RULES_VERSION): ReplayCheckpoint {
   assertSeed(seed);
-  const engine = new GameEngine(seed), director = new EventDirector(seed);
+  const engine = replayEngine(seed, rulesVersion), director = new EventDirector(seed);
   engine.drainEvents();
   return {
-    rulesVersion: RULES_VERSION, seed, engine: engine.snapshot(), director: director.snapshot(),
+    rulesVersion, seed, engine: engine.snapshot(), director: director.snapshot(),
     elapsedMs: 0, tokens: REPLAY_LIMITS.actionBurst, operationCount: 0,
   };
 }
@@ -154,19 +166,19 @@ export function createReplayCheckpoint(seed: number): ReplayCheckpoint {
  */
 export function verifyReplayChunk(seed: number, checkpoint: ReplayCheckpoint, tape: unknown, final: boolean, claimed?: ReplayResult): { checkpoint: ReplayCheckpoint; result: ReplayResult | null } {
   assertSeed(seed);
-  if (!checkpoint || checkpoint.rulesVersion !== RULES_VERSION || checkpoint.seed !== seed
+  if (!checkpoint || !isSupportedRulesVersion(checkpoint.rulesVersion) || checkpoint.seed !== seed
     || checkpoint.engine.seed !== seed || !Number.isFinite(checkpoint.elapsedMs)
     || !Number.isFinite(checkpoint.tokens) || !Number.isSafeInteger(checkpoint.operationCount)) throw new ReplayError('invalid_checkpoint');
   if (checkpoint.engine.gameOver) throw new ReplayError('after_gameover');
   const validated = validateTape(tape, checkpoint.elapsedMs, checkpoint.tokens, checkpoint.operationCount, REPLAY_CHUNK_SIZE);
-  const engine = new GameEngine(seed), director = new EventDirector(seed);
+  const engine = replayEngine(seed, checkpoint.rulesVersion), director = new EventDirector(seed);
   engine.restore(checkpoint.engine); director.restore(checkpoint.director);
   simulate(engine, director, validated.tape);
   const result = final ? completedResult(engine, validated.elapsedMs, claimed) : null;
   if (!final && engine.gameOver) throw new ReplayError('final_required');
   return {
     checkpoint: {
-      rulesVersion: RULES_VERSION, seed, engine: engine.snapshot(), director: director.snapshot(),
+      rulesVersion: checkpoint.rulesVersion, seed, engine: engine.snapshot(), director: director.snapshot(),
       elapsedMs: validated.elapsedMs, tokens: validated.tokens, operationCount: validated.operationCount,
     }, result,
   };

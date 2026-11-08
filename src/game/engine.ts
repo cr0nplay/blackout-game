@@ -12,6 +12,16 @@ export interface GameEngineSnapshot {
   gravityElapsed: number; lockElapsed: number; pendingGarbage: number | null;
 }
 
+/** Chosen by the server's rules version, never by a replay's board snapshot. */
+export interface GameEngineRules {
+  lockDelayMs: number;
+  maxLockResets: number;
+  softDropLocks: boolean;
+}
+const CURRENT_RULES: Readonly<GameEngineRules> = {
+  lockDelayMs: BALANCE.lockDelayMs, maxLockResets: BALANCE.maxLockResets, softDropLocks: true,
+};
+
 export class GameEngine {
   board: Board = this.emptyBoard();
   active: ActivePiece | null = null;
@@ -34,7 +44,7 @@ export class GameEngine {
   private lockElapsed = 0;
   private pendingGarbage: number | null = null;
 
-  constructor(private seed = Date.now()) { this.start('play'); }
+  constructor(private seed = Date.now(), private readonly rules: Readonly<GameEngineRules> = CURRENT_RULES) { this.start('play'); }
 
   snapshot(): GameEngineSnapshot {
     return {
@@ -159,7 +169,7 @@ export class GameEngine {
 
   private grounded(): boolean { return !!this.active && !this.fits({ ...this.active, y: this.active.y + 1 }); }
   private resetLock(wasGrounded: boolean): void {
-    if (wasGrounded && this.lockResets < BALANCE.maxLockResets) {
+    if (wasGrounded && this.lockResets < this.rules.maxLockResets) {
       this.lockElapsed = 0;
       this.lockResets++;
     }
@@ -193,9 +203,14 @@ export class GameEngine {
 
   softDrop(): boolean {
     if (!this.active || this.gameOver) return false;
-    if (!this.stepDown()) return false;
+    // Down is an explicit placement: once supported, the piece is fixed.
+    if (!this.stepDown()) {
+      if (!this.rules.softDropLocks) return false;
+      this.lock(); return true;
+    }
     this.score += BALANCE.softDropScore;
     this.gravityElapsed = 0;
+    if (this.rules.softDropLocks && this.grounded()) this.lock();
     return true;
   }
 
@@ -232,8 +247,8 @@ export class GameEngine {
       }
       if (this.grounded()) {
         this.lockElapsed += step;
-        if (this.lockElapsed >= BALANCE.lockDelayMs) this.lock();
-      } else if (this.lockResets < BALANCE.maxLockResets) {
+        if (this.lockElapsed >= this.rules.lockDelayMs) this.lock();
+      } else if (this.lockResets < this.rules.maxLockResets) {
         this.lockElapsed = 0;
       }
     }

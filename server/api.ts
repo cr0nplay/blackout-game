@@ -1,4 +1,4 @@
-import { RULES_VERSION, ReplayError, createReplayCheckpoint, verifyReplayChunk, type ReplayCheckpoint, type ReplayResult } from '../src/ranking/replay';
+import { RULES_VERSION, ReplayError, createReplayCheckpoint, isSupportedRulesVersion, verifyReplayChunk, type ReplayCheckpoint, type ReplayResult } from '../src/ranking/replay';
 
 /** The subset of the D1 API used here; no runtime dependency on Wrangler. */
 export interface D1Result<T = Record<string, unknown>> {
@@ -242,15 +242,18 @@ export async function handleApi(request: Request, env: RankingEnv, options: ApiO
     if (!gameSession) fail(404, 'SESSION_NOT_FOUND', 'Ігрову сесію не знайдено. Результат залишився локально.');
     if (gameSession.used_at !== null) fail(409, 'RESULT_ALREADY_SUBMITTED', 'Цей результат уже прийнято сервером.');
     if (gameSession.expires_at <= now) fail(410, 'SESSION_EXPIRED', 'Час онлайн-сесії вичерпано. Результат залишився локально.');
-    if (gameSession.rules_version !== RULES_VERSION) fail(409, 'RULES_CHANGED', 'Правила рейтингу оновилися. Почніть нову партію.');
+    if (!isSupportedRulesVersion(gameSession.rules_version)) fail(409, 'RULES_CHANGED', 'Правила рейтингу оновилися. Почніть нову партію.');
     if (!Number.isSafeInteger(body.sequence) || (body.sequence as number) < 0 || typeof body.final !== 'boolean') fail(400, 'INVALID_SEQUENCE', 'Некоректний порядок перевірки партії.');
     if (body.sequence !== gameSession.verification_sequence) throw new ApiError(409, 'CHUNK_OUT_OF_ORDER', 'Частину партії вже перевірено або пропущено. Оновіть стан сесії.', undefined, gameSession.verification_sequence);
     const claimed = { score: body.score, lines: body.lines, maxCombo: body.maxCombo, durationMs: body.durationMs };
     if (body.final && (![claimed.score, claimed.lines, claimed.maxCombo].every(v => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0)
       || typeof claimed.durationMs !== 'number' || !Number.isFinite(claimed.durationMs) || claimed.durationMs < 0)) fail(422, 'INVALID_RESULT', 'Результат містить неможливі значення.');
-    const checkpoint = gameSession.verification_state ? JSON.parse(gameSession.verification_state) as ReplayCheckpoint : createReplayCheckpoint(gameSession.seed);
+    const checkpoint = gameSession.verification_state ? JSON.parse(gameSession.verification_state) as ReplayCheckpoint : createReplayCheckpoint(gameSession.seed, gameSession.rules_version);
     let verified: { checkpoint: ReplayCheckpoint; result: ReplayResult | null };
-    try { verified = verifyReplayChunk(gameSession.seed, checkpoint, body.tape, body.final, body.final ? claimed as ReplayResult : undefined); }
+    try {
+      if (checkpoint.rulesVersion !== gameSession.rules_version) throw new ReplayError('invalid_checkpoint');
+      verified = verifyReplayChunk(gameSession.seed, checkpoint, body.tape, body.final, body.final ? claimed as ReplayResult : undefined);
+    }
     catch (error) {
       if (error instanceof ReplayError) fail(422, error.code, 'Сервер не підтвердив перебіг партії. Результат залишився локально.');
       throw error;

@@ -83,11 +83,11 @@ export class InputController {
     if (this.editing(event.target)) return;
     const action = KEY_ACTIONS[event.code];
     if (!action || !this.allowed(action)) return;
-    // Hidden menu/resume buttons can retain focus after a transition. They must
-    // not absorb the first hard drop in the resumed game.
+    // Gameplay controls must not turn Space into a click on a previously
+    // focused rotate/movement button. Other visible UI keeps native activation.
     const interactive = (event.target as HTMLElement | null)?.closest?.<HTMLElement>('button, a');
     if (event.code === 'Space' && interactive && !interactive.closest('[hidden]')
-      && interactive.getClientRects().length > 0) return;
+      && interactive.getClientRects().length > 0 && !ACTIONS.has(interactive.dataset?.action as InputAction)) return;
     event.preventDefault();
     if (event.repeat || this.pressedKeys.has(event.code)) return;
     this.pressedKeys.add(event.code);
@@ -96,21 +96,44 @@ export class InputController {
 
   private keyUp = (event: KeyboardEvent) => {
     const wasPressed = this.pressedKeys.delete(event.code);
-    this.holds.delete(`key:${event.code}`);
+    this.removeHold(`key:${event.code}`);
     if (wasPressed) event.preventDefault();
   };
 
   private start(source: string, action: InputAction) {
     if (action === 'left' || action === 'right' || action === 'soft') {
-      this.holds.set(source, { action, elapsed: 0, next: action === 'soft' ? BALANCE.softRepeatMs : BALANCE.repeatDelayMs });
+      const previous = this.horizontalHold()?.[1];
+      const continuing = action !== 'soft' && previous?.action === action;
+      this.holds.set(source, { action, elapsed: continuing ? previous.elapsed : 0,
+        next: continuing ? previous.next : action === 'soft' ? BALANCE.softRepeatMs : BALANCE.repeatDelayMs });
+      // Keyboard and touch may hold the same direction together. They share one
+      // repeat cadence instead of moving twice for the same held direction.
+      if (continuing) return;
     }
     this.onAction(action);
+  }
+
+  private horizontalHold(): [string, Hold] | undefined {
+    let latest: [string, Hold] | undefined;
+    for (const entry of this.holds) if (entry[1].action !== 'soft') latest = entry;
+    return latest;
+  }
+
+  private removeHold(source: string): void {
+    const previous = this.horizontalHold();
+    this.holds.delete(source);
+    const next = this.horizontalHold();
+    if (previous?.[0] !== source || !next) return;
+    // Releasing one of two same-direction sources keeps its cadence. Returning
+    // to the opposite still-held direction starts a fresh delay, without a jump.
+    next[1].elapsed = next[1].action === previous[1].action ? previous[1].elapsed : 0;
+    next[1].next = next[1].action === previous[1].action ? previous[1].next : BALANCE.repeatDelayMs;
   }
 
   private pointerEnd = (event: PointerEvent) => this.endPointer(event.pointerId);
 
   private endPointer(pointerId: number) {
-    this.holds.delete(`pointer:${pointerId}`);
+    this.removeHold(`pointer:${pointerId}`);
     const button = this.captures.get(pointerId);
     this.captures.delete(pointerId);
     if (!button) return;
@@ -127,8 +150,9 @@ export class InputController {
     }
     // Never catch up input after background suspension or a long main-thread stall.
     const delta = Math.min(Math.max(Number.isFinite(deltaMs) ? deltaMs : 0, 0), 100);
+    const horizontalSource = this.horizontalHold()?.[0];
     for (const [source, hold] of this.holds) {
-      if (!this.holds.has(source)) continue;
+      if (!this.holds.has(source) || hold.action !== 'soft' && source !== horizontalSource) continue;
       hold.elapsed += delta;
       while (hold.elapsed >= hold.next && this.allowed(hold.action) && this.holds.has(source)) {
         hold.next += hold.action === 'soft' ? BALANCE.softRepeatMs : BALANCE.repeatIntervalMs;

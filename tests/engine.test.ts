@@ -86,7 +86,16 @@ describe('falling, scoring and clearing', () => {
     const g = game(); g.active = { type: 'O', rotation: 0, x: 4, y: 20 };
     expect(g.softDrop()).toBe(true); expect(g.score).toBe(1);
     expect(g.softDrop()).toBe(true); expect(g.score).toBe(2);
-    expect(g.softDrop()).toBe(false); expect(g.score).toBe(2);
+    expect(occupied(g)).toBe(4);
+    expect(g.drainEvents().filter(e => e.type === 'lock')).toHaveLength(1);
+  });
+  it('Down fixes a supported piece immediately and later inputs only change the next piece', () => {
+    const g = game(); g.active = { type: 'T', rotation: 0, x: 4, y: 22 };
+    expect(g.softDrop()).toBe(true); expect(g.score).toBe(0);
+    const placed = g.board.map(row => [...row]);
+    expect(occupied(g)).toBe(4);
+    g.move(1); g.rotate(); g.move(-1);
+    expect(g.board).toEqual(placed);
   });
   it('hard drop earns two points per traversed cell and spawns once', () => {
     const g = game(); g.active = { type: 'O', rotation: 0, x: 4, y: 20 };
@@ -121,17 +130,15 @@ describe('falling, scoring and clearing', () => {
   });
   it('waits for lock delay then fixes the piece', () => {
     const g = game(); g.active = { type: 'O', rotation: 0, x: 4, y: 22 };
-    g.update(440); expect(occupied(g)).toBe(0);
-    g.update(10); expect(occupied(g)).toBe(4);
+    g.update(BALANCE.lockDelayMs - 1); expect(occupied(g)).toBe(0);
+    g.update(1); expect(occupied(g)).toBe(4);
     expect(g.drainEvents().filter(e => e.type === 'lock')).toHaveLength(1);
   });
-  it('caps ground movement lock extensions instead of allowing endless stalling', () => {
+  it('fixes a grounded piece on time despite repeated side movements', () => {
     const g = game(); g.active = { type: 'T', rotation: 0, x: 4, y: 22 };
-    for (let i = 0; i < BALANCE.maxLockResets; i++) {
-      g.update(100); expect(g.move(i % 2 ? -1 : 1)).toBe(true);
-    }
-    expect(g.lockResets).toBe(BALANCE.maxLockResets);
-    for (let i = 0; i < 5; i++) { g.update(100); g.move(i % 2 ? -1 : 1); }
+    for (let i = 0; i < 5; i++) { g.update(40); g.move(i % 2 ? -1 : 1); }
+    expect(occupied(g)).toBe(0);
+    g.update(BALANCE.lockDelayMs - 200);
     expect(g.drainEvents().filter(e => e.type === 'lock')).toHaveLength(1);
   });
 });
