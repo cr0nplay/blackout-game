@@ -147,6 +147,13 @@ describe('online ranking client and independent browser identity', () => {
     expect(fetcher.mock.calls.map(call => call[1]?.method)).toEqual(['POST', 'GET']);
   });
 
+  it('shows the server-verified score as accepted when it differs from the local estimate', async () => {
+    const verified = { ...result, score: 925, lines: 2, maxCombo: 2 };
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(json({ accepted: true, result: verified, rank: 1 }));
+    const client = new RankingClient({ storage: memoryStorage({ [RANKING_IDENTITY_KEY]: JSON.stringify(identity) }), fetcher });
+    expect(await client.submitResult(submission)).toEqual({ accepted: true, result: verified, rank: 1 });
+  });
+
   it('continues after a lost nonfinal acknowledgement without replaying the committed chunk', async () => {
     const fetcher = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('lost chunk acknowledgement'))
       .mockResolvedValueOnce(json({ sessionId: submission.sessionId, sequence: 1, accepted: false }))

@@ -92,7 +92,7 @@ function recordCurrent(outcome:'gameover'|'restart'|'menu'){
   text('#ranking-result-status','Сервер перевіряє партію…');
   const attemptId=attempt.id;
   void rankingClient.submitResult({sessionId:online.sessionId,score:attempt.score,lines:attempt.lines,maxCombo:attempt.maxCombo,durationMs:recording.durationMs,tape:recording.snapshot()},(done,total)=>{if(lastAttemptId===attemptId&&state==='over')text('#ranking-result-status',`Сервер перевіряє партію… ${Math.round(done/total*100)}%`);}).then(response=>{
-    if(lastAttemptId===attemptId){text('#ranking-result-status',`Сервер прийняв результат.${response.rank?` Ваше місце: ${response.rank}.`:''}`);ranking.setSubmissionStatus('Результат прийнято сервером.');}
+    if(lastAttemptId===attemptId){const differs=response.result.score!==attempt.score;const message=differs?`Сервер прийняв перевірені ${response.result.score} очок; на пристрої нараховано ${attempt.score}. У рейтингу показується перевірений результат.`:`Сервер прийняв результат.${response.rank?` Ваше місце: ${response.rank}.`:''}`;text('#ranking-result-status',message);ranking.setSubmissionStatus(message,differs);}
   }).catch((error:unknown)=>{
     if(lastAttemptId===attemptId){const message=error instanceof Error?error.message:'Не вдалося отримати підтвердження сервера.';text('#ranking-result-status',`Збережено локально. ${message}`);ranking.setSubmissionStatus(message,true);}
   });

@@ -193,8 +193,8 @@ export class RankingClient {
         continue;
       }
       if (result?.accepted !== true || !result.result || typeof result.result.id !== 'string' || !Number.isInteger(result.rank) || result.rank < 1
-        || result.result.score !== submission.score || result.result.lines !== submission.lines || result.result.maxCombo !== submission.maxCombo
-        || Math.abs(result.result.durationMs - submission.durationMs) > .01) {
+        || !Number.isSafeInteger(result.result.score) || !Number.isSafeInteger(result.result.lines) || !Number.isSafeInteger(result.result.maxCombo)
+        || !Number.isFinite(result.result.durationMs) || typeof result.result.dateISO !== 'string') {
         throw new RankingError('UNCONFIRMED', 'Сервер не підтвердив результат. Локальна спроба збережена.');
       }
       onProgress?.(total, total);
