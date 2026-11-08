@@ -5,6 +5,7 @@ interface RankingPanelOptions {
   client: RankingClient;
   onClose: () => void;
   onProfileReady?: () => void;
+  onLocalRecords?: () => void;
 }
 interface TurnstileAPI {
   render: (element: HTMLElement, options: Record<string, unknown>) => string;
@@ -70,10 +71,11 @@ export class RankingPanel {
       <div class="ranking-content"><div class="ranking-tabs" role="tablist" aria-label="Період рейтингу"><button id="ranking-tab-all" type="button" role="tab" data-ranking-tab="all" aria-controls="ranking-results">Усі часи</button><button id="ranking-tab-week" type="button" role="tab" data-ranking-tab="week" aria-controls="ranking-results">Цей тиждень</button><button id="ranking-tab-attempts" type="button" role="tab" data-ranking-tab="attempts" aria-controls="ranking-results">Мої спроби</button></div>
       <div class="ranking-stats"><div class="ranking-stat"><span>МОЄ МІСЦЕ</span><strong id="ranking-my-place">—</strong></div><div class="ranking-stat"><span>ОСОБИСТИЙ РЕКОРД</span><strong id="ranking-personal-best">—</strong></div><div class="ranking-stat"><span>ПЕРІОД</span><strong id="ranking-period">Усі часи</strong></div></div>
       <div class="ranking-table-wrap" id="ranking-results" role="tabpanel" tabindex="0" aria-labelledby="ranking-tab-all"><table class="ranking-table"><thead><tr><th scope="col" id="ranking-place-heading">МІСЦЕ</th><th scope="col" id="ranking-player-heading">ДИСПЕТЧЕР</th><th scope="col">ОЧКИ</th><th scope="col">ДАТА · КИЇВ</th></tr></thead><tbody id="ranking-rows"></tbody></table></div></div>
-      <div class="ranking-bottom"><p class="ranking-note" id="ranking-footer-note">У таблиці — найкраща завершена партія кожного гравця. Усі підтверджені спроби зберігаються окремо.</p><button class="ranking-offline" id="ranking-offline" type="button">Повернутися до гри</button></div>`;
+      <div class="ranking-bottom"><p class="ranking-note" id="ranking-footer-note">Попередні локальні результати не можна перевірити заднім числом. Вони збережені окремо. Нові партії потрапляють у рейтинг після серверної перевірки.</p><div class="ranking-bottom-actions"><button class="ranking-offline" id="ranking-local-records" type="button">Мої локальні рекорди</button><button class="ranking-offline" id="ranking-offline" type="button">Повернутися до гри</button></div></div>`;
     host.append(this.element);
     this.node<HTMLButtonElement>('.ranking-close').onclick = () => this.close();
     this.node<HTMLButtonElement>('#ranking-offline').onclick = () => this.close();
+    this.node<HTMLButtonElement>('#ranking-local-records').onclick = () => { this.hide(); this.options.onLocalRecords?.(); };
     this.node<HTMLButtonElement>('#ranking-refresh').onclick = () => { void this.refresh(); };
     this.node<HTMLButtonElement>('#ranking-edit-name').onclick = () => {
       this.node('#ranking-profile').hidden = false; this.node('#ranking-profile-note').hidden = false;

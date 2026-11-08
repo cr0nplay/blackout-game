@@ -60,7 +60,7 @@ const mediaPlayers = [media,crewMedia,residentMedia,dispatcherMedia,outageMedia]
 let mediaAssetCount=0;
 for(const player of mediaPlayers) player.onCue = cue => audio.play(cue.sound as SoundCue);
 const library = new LibraryPanels($('#modal-layer'), { onClose:closeLibrary,audio,getSettings:()=>settings,progress,onProgress:()=>saveProgress(progress) });
-const ranking = new RankingPanel($('#modal-layer'),{client:rankingClient,onClose:closeRanking});
+const ranking = new RankingPanel($('#modal-layer'),{client:rankingClient,onClose:closeRanking,onLocalRecords:()=>{closeRanking();openLibrary('records');}});
 const disposeFocusTrap = installFocusTrap();
 const mediaReady=loadManifest().then(manifest=>{mediaAssetCount=manifest.assets.length;for(const p of mediaPlayers)p.setManifest(manifest);void library.initialize(manifest);});
 let voiceFiles:Record<string,string>={};
