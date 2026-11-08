@@ -100,13 +100,13 @@ export class RankingPanel {
     this.generation++; this.visible = true; this.profileOnly = options.profileOnly ?? false;
     this.element.hidden = false; this.element.dataset.profileOnly = String(this.profileOnly);
     this.node<HTMLInputElement>('#ranking-nickname').value = this.client.player?.nickname ?? '';
-    this.node('#ranking-intro').textContent = this.profileOnly ? 'Як тебе записати в графік? Обери нік для спільної таблиці або грай локально.' : 'Ваш нік — для сусідів. Реєстрація та електронна пошта не потрібні.';
+    this.node('#ranking-intro').textContent = this.profileOnly ? 'Для рейтингової партії потрібні нік та зв’язок із сервером. Реєстрація й електронна пошта не потрібні.' : 'Ваш нік — для сусідів. Реєстрація та електронна пошта не потрібні.';
     this.node('#ranking-save-name').textContent = this.profileOnly ? 'Зберегти та продовжити' : this.client.player ? 'Змінити нік' : 'Зберегти нік';
-    this.node('#ranking-offline').textContent = this.profileOnly ? 'Грати без рейтингу' : 'Повернутися до гри';
+    this.node('#ranking-offline').textContent = this.profileOnly ? 'Повернутися до меню' : 'Повернутися до гри';
     this.node('#ranking-refresh').hidden = this.profileOnly;
     this.node<HTMLButtonElement>('#ranking-refresh').disabled = false;
     this.updateProfile();
-    this.node('#ranking-footer-note').textContent = this.profileOnly ? 'Без інтернету гра працює локально. Профіль можна створити пізніше в розділі рейтингу.' : 'У таблиці — найкраща завершена партія кожного гравця. Усі підтверджені спроби зберігаються окремо.';
+    this.node('#ranking-footer-note').textContent = this.profileOnly ? 'Локальні рекорди збережені окремо. Для нової зміни потрібне підключення до рейтингу.' : 'У таблиці — найкраща завершена партія кожного гравця. Усі підтверджені спроби зберігаються окремо.';
     this.setSubmissionStatus(this.profileOnly ? 'Старі локальні рекорди залишаться на місці.' : 'Завантажуємо підтверджені результати…');
     this.updateTabs();
     if (!this.profileOnly) void this.refresh();
@@ -166,7 +166,7 @@ export class RankingPanel {
     this.node('#ranking-results').setAttribute('aria-busy', 'true');
     try {
       if (tab === 'attempts') {
-        if (this.client.needsProfile) { this.renderEmpty('Оберіть нік вище, щоб бачити свої підтверджені спроби. Локальна історія доступна в «МОЇ РЕКОРДИ».'); this.node('#ranking-my-place').textContent = '—'; this.node('#ranking-personal-best').textContent = '—'; this.setSubmissionStatus('Для локальної гри профіль не потрібен.'); return; }
+        if (this.client.needsProfile) { this.renderEmpty('Оберіть нік вище, щоб бачити свої підтверджені спроби. Локальна історія доступна в «МОЇ РЕКОРДИ».'); this.node('#ranking-my-place').textContent = '—'; this.node('#ranking-personal-best').textContent = '—'; this.setSubmissionStatus('Для рейтингової партії спершу оберіть нік.'); return; }
         const result = await this.client.attempts();
         if (!this.visible || generation !== this.generation) return;
         this.node('#ranking-my-place').textContent = '—'; this.node('#ranking-personal-best').textContent = formatScore(result.personalBest);
@@ -208,7 +208,7 @@ export class RankingPanel {
   }
 
   private showError(error: unknown): void {
-    this.setSubmissionStatus(error instanceof RankingError ? error.message : 'Не вдалося відкрити рейтинг. Спробуйте пізніше; локальна гра доступна.', true);
+    this.setSubmissionStatus(error instanceof RankingError ? error.message : 'Не вдалося відкрити рейтинг. Перевірте з’єднання й спробуйте ще раз.', true);
   }
 
   private cancelChallenge(): void {
@@ -239,7 +239,7 @@ export class RankingPanel {
         const settings = config ?? await this.client.getConfig();
         if (version !== this.challengeVersion) return;
         if (!settings.turnstileRequired) { finish(); return; }
-        if (!settings.turnstileSiteKey) throw new RankingError('TURNSTILE_CONFIG', 'Перевірку рейтингу ще не налаштовано. Локальна гра доступна.');
+        if (!settings.turnstileSiteKey) throw new RankingError('TURNSTILE_CONFIG', 'Перевірку рейтингу ще не налаштовано. Партію не розпочато.');
         if (!this.visible) throw new RankingError('TURNSTILE_HIDDEN', 'Відкрийте глобальний рейтинг, щоб пройти перевірку Cloudflare.');
         const api = await loadTurnstile();
         if (version !== this.challengeVersion) return;

@@ -124,7 +124,11 @@ function start(mode:'play'|'demo'=gameMode,online:OnlineSession|null=null){
 }
 async function requestStart(mode:'play'|'demo'=gameMode){
   if(startPending)return;
-  if(mode==='demo'||!rankingClient.player){start(mode);return;}
+  if(mode==='demo'&&import.meta.env.DEV){start(mode);return;}
+  if(!rankingClient.player){
+    if(import.meta.env.DEV){start('play');return;}
+    openRanking(true);toast('Щоб почати рейтингову партію, оберіть нік і підключіться до сервера.',6500);return;
+  }
   const version=++startVersion;startPending=true;
   if(state==='playing'||state==='cutscene')pause(true);
   let online:OnlineSession|null=null,notice='';
@@ -135,9 +139,14 @@ async function requestStart(mode:'play'|'demo'=gameMode){
     if(config.turnstileRequired){openRanking();token=await ranking.getTurnstileToken(config);}
     online=await rankingClient.startSession(token);
     if(online.rulesVersion!==RULES_VERSION)throw new Error('Версія правил змінилася. Оновіть сторінку.');
-  }catch(error:unknown){notice=error instanceof Error?error.message:'Мережа недоступна. Партія збережеться локально.';}
+  }catch(error:unknown){notice=error instanceof Error?error.message:'Мережа недоступна. Партію не розпочато.';}
   if(version!==startVersion)return;
-  ranking.hide();start(mode,online);if(notice)toast(`Локальна гра. ${notice}`,6500);
+  if(!online){
+    startPending=false;
+    if(activeModal==='ranking-modal')closeRanking();else ranking.hide();
+    toast(`Партію не розпочато: результат не потрапить до рейтингу. ${notice||'Сервер не видав ігрову сесію.'}`,7000);return;
+  }
+  ranking.hide();start('play',online);
 }
 function pause(auto=false){
   if(activeModal&&activeModal!=='pause-modal')return;
@@ -358,7 +367,7 @@ function updateUI(){
   else{text('#event-title','Планова невизначеність');text('#event-detail',director.gameTimeMs<EVENT_BALANCE.graceMs?`Спокійний початок · ще ${Math.ceil((EVENT_BALANCE.graceMs-director.gameTimeMs)/1000)} с без сюрпризів`:'Мережа працює. Наступний сюрприз — за графіком.');$('#event-progress').style.width='0%';}
   $<HTMLButtonElement>('#crew-dismiss').disabled=!director.canDismissCrew;text('#crew-budget',String(director.crewDismissalsLeft));
 }
-$('#play').onclick=()=>{void requestStart('play');};$('#demo').onclick=()=>{void requestStart('demo');};$('#resume').onclick=()=>pause();$('#pause-restart').onclick=()=>{void requestStart();};$('#again').onclick=()=>{void requestStart();};
+$('#play').onclick=()=>{void requestStart('play');};if(import.meta.env.DEV)$('#demo').onclick=()=>{void requestStart('demo');};$('#resume').onclick=()=>pause();$('#pause-restart').onclick=()=>{void requestStart();};$('#again').onclick=()=>{void requestStart();};
 $('#to-menu').onclick=()=>{startVersion++;startPending=false;recordCurrent('menu');state='menu';library.stop();stopMedia();audio.stopAll();writer.reset();director.reset();engine.start('demo');engine.drainEvents();$('#cutscene').hidden=true;$('#crew-scene').hidden=true;document.body.classList.remove('frozen');modal('menu');updateUI();};
 for(const id of ['settings-open','menu-settings','pause-settings'])$('#'+id).onclick=openSettings;
 for(const id of ['menu-gallery','header-gallery','pause-gallery'])$('#'+id).onclick=()=>openLibrary('gallery');

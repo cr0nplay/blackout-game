@@ -94,12 +94,12 @@ export class RankingClient {
   }
 
   private requirePlayer(): PlayerIdentity {
-    if (!this.identity) throw new RankingError('PROFILE_REQUIRED', 'Оберіть нік для глобального рейтингу. Локальна гра доступна без нього.');
+    if (!this.identity) throw new RankingError('PROFILE_REQUIRED', 'Оберіть нік, щоб розпочати рейтингову партію.');
     return this.identity;
   }
 
   private async request<T>(path: string, method = 'GET', body?: unknown, authenticated = false): Promise<T> {
-    if (!this.online()) throw new RankingError('OFFLINE', 'Немає інтернету. Локальна гра та ваші збереження працюють далі.');
+    if (!this.online()) throw new RankingError('OFFLINE', 'Немає інтернету. Для рейтингової партії потрібне підключення.');
     if (authenticated) this.requirePlayer();
     const headers = new Headers({ Accept: 'application/json' });
     if (body !== undefined) headers.set('Content-Type', 'application/json');
@@ -117,8 +117,8 @@ export class RankingClient {
       return data as T;
     } catch (error) {
       if (error instanceof RankingError) throw error;
-      if (abort.signal.aborted) throw new RankingError('TIMEOUT', 'Сервер не встиг відповісти. Результат не підтверджено; локальна спроба збережена.');
-      throw new RankingError('NETWORK', 'З’єднання з рейтингом втрачено. Локальна гра та ваші збереження працюють далі.');
+      if (abort.signal.aborted) throw new RankingError('TIMEOUT', 'Сервер не встиг відповісти. Партію не розпочато або результат не підтверджено.');
+      throw new RankingError('NETWORK', 'З’єднання з рейтингом втрачено. Партію не розпочато; спробуйте ще раз після відновлення зв’язку.');
     } finally { clearTimeout(timeout); }
   }
 

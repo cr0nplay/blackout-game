@@ -1,16 +1,35 @@
 import { test, expect } from '@playwright/test';
+import { RULES_VERSION } from '../../src/ranking/replay';
 
-test('production build starts a playable game and excludes development tools', async ({ page }) => {
+test('production build requires a nickname and live ranked session, and excludes development tools', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
-  await page.addInitScript(() => localStorage.setItem('blackout-online-prompt-v1','seen'));
   await page.goto('/');
-  await expect(page.locator('#menu')).toBeVisible();
+  await expect(page.locator('#ranking-modal')).toBeVisible();
+  await expect(page.locator('#demo')).toHaveCount(0);
+  await expect(page.locator('#ranking-offline')).toHaveText('Повернутися до меню');
+  await page.locator('#ranking-offline').click();
+  await page.locator('#play').click();
+  await expect(page.locator('#ranking-modal')).toBeVisible();
+  await page.route('**/api/**', route => route.abort('internetdisconnected'));
+  const profile = {playerId:'4dc464a1-f22b-42b8-ae29-a27ff01bd983',token:'a'.repeat(48),nickname:'Тест'};
+  await page.route('**/api/player', route => route.fulfill({status:201,contentType:'application/json',body:JSON.stringify(profile)}));
+  await page.locator('#ranking-nickname').fill('Тест');
+  await page.locator('#ranking-save-name').click();
+  await expect(page.locator('#ranking-modal')).toBeHidden();
   await expect(page.locator('#board-canvas canvas')).toBeVisible();
   await expect(page.locator('#debug')).toHaveCount(0);
   expect(await page.evaluate(() => '__BLACKOUT__' in window)).toBe(false);
   await page.locator('#play').click();
+  await expect(page.locator('#toast')).toContainText('Партію не розпочато');
+  await expect(page.locator('#menu')).toBeVisible();
+  await expect(page.locator('#pause-modal')).toBeHidden();
+  errors.length = 0; // The failed fetch above is the scenario under test.
+  await page.route('**/api/config', route => route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({rulesVersion:RULES_VERSION,turnstileRequired:false,turnstileSiteKey:null})}));
+  await page.route('**/api/sessions', route => route.fulfill({status:201,contentType:'application/json',body:JSON.stringify({sessionId:'cc04df1d-09be-4570-977d-2990b0c9259a',seed:2026,rulesVersion:RULES_VERSION,expiresAt:'2099-11-08T16:00:00Z'})}));
+  await page.locator('#play').click();
+  await expect(page.locator('#ranking-run-status')).toContainText('ОНЛАЙН');
   await expect(page.locator('#modal-layer')).toBeHidden();
   await page.locator('[data-action="hard"]').click();
   await expect(page.locator('#score')).not.toHaveText('0');

@@ -47,7 +47,7 @@ test('first launch offers a nickname and offline continuation preserves existing
   await page.goto('/');
   await expect(page.locator('#ranking-modal')).toBeVisible();
   await expect(page.locator('#ranking-modal')).toHaveAttribute('data-profile-only', 'true');
-  await expect(page.locator('#ranking-offline')).toHaveText('Грати без рейтингу');
+  await expect(page.locator('#ranking-offline')).toHaveText('Повернутися до меню');
   await page.locator('#ranking-offline').click();
   await expect(page.locator('#menu')).toBeVisible();
   await page.locator('#play').click();
@@ -105,13 +105,18 @@ for (const width of [360, 390]) {
   });
 }
 
-test('network failure keeps local gameplay available and ranking pauses then returns to the party', async ({ page }) => {
+test('network failure blocks gameplay and allows a ranked retry when the service returns', async ({ page }) => {
   await storedProfile(page);
   await page.route('**/api/**', route => route.abort('internetdisconnected'));
   await page.goto('/'); await page.locator('#play').click();
-  await expect(page.locator('#ranking-run-status')).toHaveText('ЛОКАЛЬНА ЗМІНА');
+  await expect(page.locator('#toast')).toContainText('Партію не розпочато');
+  await expect(page.locator('#menu')).toBeVisible();
+  await page.route('**/api/config', route => respond(route, {rulesVersion:RULES_VERSION,turnstileSiteKey:null,turnstileRequired:false}));
+  await page.route('**/api/sessions', route => respond(route, session, 201));
+  await page.locator('#play').click();
+  await expect(page.locator('#ranking-run-status')).toContainText('ОНЛАЙН');
   await page.locator('#header-ranking').click();
-  await expect(page.locator('#ranking-status')).toContainText('Локальна гра');
+  await expect(page.locator('#ranking-status')).toContainText('З’єднання з рейтингом втрачено');
   await expect(page.locator('#ranking-status')).toHaveAttribute('data-error', 'true');
   await page.locator('.ranking-close').click();
   await expect(page.locator('#pause-modal')).toBeVisible();
@@ -134,18 +139,19 @@ for (const rejectResult of [true, false]) {
   });
 }
 
-test('closing an optional Turnstile check cancels the wait and falls back to local play', async ({ page }) => {
+test('closing a Turnstile check cancels ranked start without starting gameplay', async ({ page }) => {
   await storedProfile(page); const bodies = await mockApi(page, { challenge: true });
   await page.route('https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit', route => route.fulfill({ contentType: 'application/javascript', body: "window.turnstile={render:function(element,options){element.textContent='Тестова перевірка';window.__turnstileAction=options.action;return 'challenge';},remove:function(){}};" }));
   await page.goto('/'); await page.locator('#play').click();
   await expect(page.locator('#ranking-challenge')).toContainText('Тестова перевірка');
   expect(await page.evaluate(() => (window as unknown as { __turnstileAction: string }).__turnstileAction)).toBe('ranked_session');
   await page.locator('.ranking-close').click();
-  await expect(page.locator('#ranking-run-status')).toHaveText('ЛОКАЛЬНА ЗМІНА');
+  await expect(page.locator('#menu')).toBeVisible();
+  await expect(page.locator('#toast')).toContainText('Партію не розпочато');
   expect(bodies).toHaveLength(0);
 });
 
-test('closing Turnstile while its script is still loading cancels immediately', async ({ page }) => {
+test('closing Turnstile while its script is loading cancels ranked start immediately', async ({ page }) => {
   await storedProfile(page); const bodies = await mockApi(page, { challenge: true });
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
@@ -154,7 +160,8 @@ test('closing Turnstile while its script is still loading cancels immediately', 
   await page.goto('/'); await page.locator('#play').click();
   await expect.poll(() => requested).toBe(true);
   await page.locator('.ranking-close').click();
-  await expect(page.locator('#ranking-run-status')).toHaveText('ЛОКАЛЬНА ЗМІНА', { timeout: 3000 });
+  await expect(page.locator('#menu')).toBeVisible({ timeout: 3000 });
+  await expect(page.locator('#toast')).toContainText('Партію не розпочато');
   expect(bodies).toHaveLength(0);
   release();
 });
