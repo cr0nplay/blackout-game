@@ -34,6 +34,7 @@ function loadTurnstile(): Promise<TurnstileAPI> {
 }
 
 function formatScore(score: number): string { return Math.max(0, score).toLocaleString('uk-UA'); }
+const DTEK_JOKE_DATE = 'Завтра*';
 function formatDate(dateISO: string): string {
   const date = new Date(dateISO);
   if (!Number.isFinite(date.getTime())) return '—';
@@ -71,7 +72,7 @@ export class RankingPanel {
       <div class="ranking-content"><div class="ranking-tabs" role="tablist" aria-label="Період рейтингу"><button id="ranking-tab-all" type="button" role="tab" data-ranking-tab="all" aria-controls="ranking-results">Усі часи</button><button id="ranking-tab-week" type="button" role="tab" data-ranking-tab="week" aria-controls="ranking-results">Цей тиждень</button><button id="ranking-tab-attempts" type="button" role="tab" data-ranking-tab="attempts" aria-controls="ranking-results">Мої спроби</button></div>
       <div class="ranking-stats"><div class="ranking-stat"><span>МОЄ МІСЦЕ</span><strong id="ranking-my-place">—</strong></div><div class="ranking-stat"><span>ОСОБИСТИЙ РЕКОРД</span><strong id="ranking-personal-best">—</strong></div><div class="ranking-stat"><span>ПЕРІОД</span><strong id="ranking-period">Усі часи</strong></div></div>
       <div class="ranking-table-wrap" id="ranking-results" role="tabpanel" tabindex="0" aria-labelledby="ranking-tab-all"><table class="ranking-table"><thead><tr><th scope="col" id="ranking-place-heading">МІСЦЕ</th><th scope="col" id="ranking-player-heading">ДИСПЕТЧЕР</th><th scope="col">ОЧКИ</th><th scope="col">ДАТА · КИЇВ</th></tr></thead><tbody id="ranking-rows"></tbody></table></div></div>
-      <div class="ranking-bottom"><p class="ranking-note" id="ranking-footer-note">Попередні локальні результати не можна перевірити заднім числом. Вони збережені окремо. Нові партії потрапляють у рейтинг після серверної перевірки.</p><div class="ranking-bottom-actions"><button class="ranking-offline" id="ranking-local-records" type="button">Мої локальні рекорди</button><button class="ranking-offline" id="ranking-offline" type="button">Повернутися до гри</button></div></div>`;
+      <div class="ranking-bottom"><div class="ranking-bottom-copy"><p class="ranking-note" id="ranking-footer-note">Попередні локальні результати не можна перевірити заднім числом. Вони збережені окремо. Нові партії потрапляють у рейтинг після серверної перевірки.</p><p class="ranking-note ranking-joke-explainer" id="ranking-joke-explainer" hidden>*Завтра оновлюється щодня.</p></div><div class="ranking-bottom-actions"><button class="ranking-offline" id="ranking-local-records" type="button">Мої локальні рекорди</button><button class="ranking-offline" id="ranking-offline" type="button">Повернутися до гри</button></div></div>`;
     host.append(this.element);
     this.node<HTMLButtonElement>('.ranking-close').onclick = () => this.close();
     this.node<HTMLButtonElement>('#ranking-offline').onclick = () => this.close();
@@ -100,6 +101,7 @@ export class RankingPanel {
     this.generation++; this.visible = true; this.profileOnly = options.profileOnly ?? false;
     this.element.hidden = false; this.element.dataset.profileOnly = String(this.profileOnly);
     this.node<HTMLInputElement>('#ranking-nickname').value = this.client.player?.nickname ?? '';
+    this.node('#ranking-joke-explainer').hidden = true;
     this.node('#ranking-intro').textContent = this.profileOnly ? 'Для рейтингової партії потрібні нік та зв’язок із сервером. Реєстрація й електронна пошта не потрібні.' : 'Ваш нік — для сусідів. Реєстрація та електронна пошта не потрібні.';
     this.node('#ranking-save-name').textContent = this.profileOnly ? 'Зберегти та продовжити' : this.client.player ? 'Змінити нік' : 'Зберегти нік';
     this.node('#ranking-offline').textContent = this.profileOnly ? 'Повернутися до меню' : 'Повернутися до гри';
@@ -186,14 +188,26 @@ export class RankingPanel {
     }
   }
 
-  private renderEmpty(message: string): void {
+  private renderEmpty(message: string, withJoke = false): void {
+    this.node('#ranking-joke-explainer').hidden = !withJoke;
     const row = document.createElement('tr'), cell = document.createElement('td');
     cell.colSpan = 4; cell.className = 'ranking-empty'; cell.textContent = message; row.append(cell);
-    this.node('#ranking-rows').replaceChildren(row);
+    this.node('#ranking-rows').replaceChildren(...(withJoke ? [this.jokeRow(), row] : [row]));
+  }
+
+  private jokeRow(): HTMLTableRowElement {
+    const row = document.createElement('tr'); row.className = 'ranking-joke';
+    const place = document.createElement('td'); place.textContent = '#0';
+    const player = document.createElement('td'); player.className = 'ranking-player-name'; player.textContent = 'ДТЕК';
+    const note = document.createElement('small'); note.className = 'ranking-joke-note'; note.textContent = 'Поза конкурсом'; player.append(note);
+    const score = document.createElement('td'); score.textContent = '∞'; score.setAttribute('aria-label', 'Нескінченні очки — жартівливий запис');
+    const date = document.createElement('td'); date.className = 'ranking-date'; date.textContent = DTEK_JOKE_DATE;
+    row.append(place, player, score, date); return row;
   }
 
   private renderRows(entries: Array<RankingEntry | OnlineAttempt>): void {
-    if (!entries.length) { this.renderEmpty('Світло є, рекордів ще немає. Перша завершена партія може бути твоєю.'); return; }
+    this.node('#ranking-joke-explainer').hidden = this.tab === 'attempts';
+    if (!entries.length) { this.renderEmpty('Світло є, рекордів ще немає. Перша завершена партія може бути твоєю.', this.tab !== 'attempts'); return; }
     const rows = entries.map((entry, index) => {
       const row = document.createElement('tr');
       const isRank = 'nickname' in entry;
@@ -204,7 +218,7 @@ export class RankingPanel {
       const date = document.createElement('td'); date.className = 'ranking-date'; date.textContent = formatDate(entry.dateISO);
       row.append(place, player, score, date); return row;
     });
-    this.node('#ranking-rows').replaceChildren(...rows);
+    this.node('#ranking-rows').replaceChildren(...(this.tab === 'attempts' ? rows : [this.jokeRow(), ...rows]));
   }
 
   private showError(error: unknown): void {

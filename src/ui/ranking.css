@@ -6,3 +6,6 @@
 @media(max-width:600px){.ranking-modal.modal{height:calc(100dvh - 40px);max-height:calc(100dvh - 40px);overflow:auto;gap:8px}.ranking-modal:not([data-profile-only=true]) #ranking-intro{display:none}.ranking-identity{padding:7px 10px}.ranking-identity strong{font-size:12px}.ranking-identity button{font-size:9px;padding:6px 10px}.ranking-table-wrap{flex-shrink:0;min-height:110px;max-height:350px}.ranking-modal[data-profile-only=true]{height:auto}.ranking-modal[data-profile-only=true] #ranking-intro{display:block}}
 
 .ranking-bottom-actions{display:flex;flex-direction:column;gap:6px;min-width:150px}.ranking-bottom-actions .ranking-offline{min-height:42px}@media(max-width:600px){.ranking-bottom-actions{width:100%;min-width:0}.ranking-bottom-actions .ranking-offline{width:100%}}
+.ranking-table .ranking-joke{background:#e4c45a0c}.ranking-joke td:first-child{color:#e4c45a}.ranking-joke-note{display:block;margin-top:3px;color:#a9a28b;font-size:8px;font-weight:400;line-height:1.4}.ranking-table .ranking-joke td:nth-child(3){font-size:23px;line-height:1}.ranking-joke .ranking-date{font-style:italic}@media(max-width:600px){.ranking-joke-note{font-size:7px}.ranking-table .ranking-joke td:nth-child(3){font-size:20px}}
+
+.ranking-bottom-copy{flex:1;min-width:0}.ranking-joke-explainer{margin-top:3px!important;color:#b6ac83}

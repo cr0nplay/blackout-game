@@ -89,6 +89,28 @@ test('ranking renders hostile response names as text and supports keyboard tab n
   await expect(page.locator('#ranking-tab-week')).toHaveAttribute('aria-selected', 'true');
 });
 
+test('DTEK stays outside player ranks on both global tabs and is absent from attempts or errors', async ({ page }) => {
+  await storedProfile(page); await mockApi(page);
+  await page.goto('/'); await page.locator('#menu-ranking').click();
+  const joke = page.locator('#ranking-rows .ranking-joke');
+  await expect(joke).toContainText('ДТЕК'); await expect(joke).toContainText('#0');
+  await expect(joke.locator('td').nth(2)).toHaveText('∞');
+  await expect(joke).toContainText('Завтра*'); await expect(page.locator('#ranking-joke-explainer')).toHaveText('*Завтра оновлюється щодня.');
+  await expect(page.locator('#ranking-rows tr').first()).toHaveClass('ranking-joke');
+  await expect(page.locator('#ranking-my-place')).toHaveText('#1');
+  await expect(page.locator('#ranking-rows tr[data-me=true] td').first()).toHaveText('#1');
+  await page.locator('#ranking-tab-week').click();
+  await expect(joke).toHaveCount(1); await expect(page.locator('#ranking-my-place')).toHaveText('#7');
+  await page.locator('#ranking-tab-attempts').click();
+  await expect(joke).toHaveCount(0); await expect(page.locator('#ranking-rows')).toContainText('24 рядів');
+  await page.route('**/api/leaderboard?**', route => respond(route, { entries: [], myRank: null, personalBest: 0, period: 'all', weekStart: '' }));
+  await page.locator('#ranking-tab-all').click();
+  await expect(joke).toHaveCount(1); await expect(page.locator('.ranking-empty')).toContainText('рекордів ще немає');
+  await page.route('**/api/leaderboard?**', route => route.abort('internetdisconnected'));
+  await page.locator('#ranking-refresh').click();
+  await expect(joke).toHaveCount(0); await expect(page.locator('.ranking-empty')).toContainText('Рейтинг зараз недоступний');
+});
+
 for (const width of [360, 390]) {
   test(`global ranking fits ${width}px mobile without horizontal overflow`, async ({ page }) => {
     await page.setViewportSize({ width, height: width === 360 ? 640 : 844 });
