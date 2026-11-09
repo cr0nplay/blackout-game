@@ -17,6 +17,7 @@ export interface MediaAsset {
   sources?: { path: string; mime: string }[];
 }
 export interface MediaManifest { version: number; assets: MediaAsset[] }
+export interface MediaPlayOptions { loop?: boolean }
 export const EMPTY_MANIFEST: MediaManifest = { version: 1, assets: [] };
 
 export function validateManifest(value: unknown): MediaManifest {
@@ -66,6 +67,7 @@ export class MediaPlayer {
   private asset: MediaAsset | null = null;
   private lastId = '';
   private lastComplete: (() => void) | undefined;
+  private lastOptions: MediaPlayOptions = {};
   private pendingCancel: (() => void) | null = null;
   private frameImages: HTMLImageElement[] = [];
   onCue: ((cue: MediaCue) => void) | null = null;
@@ -86,15 +88,25 @@ export class MediaPlayer {
 
   setManifest(manifest: MediaManifest): void { this.manifest = validateManifest(manifest); }
 
-  async play(id: string, onComplete?: () => void): Promise<boolean> {
+  async play(id: string, onComplete?: () => void, options: MediaPlayOptions = {}): Promise<boolean> {
     this.stop();
     this.failureReason=null;
     this.lastId = id;
     this.lastComplete = onComplete;
-    const asset = this.manifest.assets.find(candidate => candidate.id === id);
+    this.lastOptions = { ...options };
+    const sourceAsset = this.manifest.assets.find(candidate => candidate.id === id);
+    // Per-play reactions must not change the shared looping idle definition.
+    const asset = sourceAsset ? { ...sourceAsset, loop: options.loop ?? sourceAsset.loop } : undefined;
     // A GIF's internal looping cannot be controlled with an <img>; keep fallback.
     if (!asset || (!asset.path && !asset.frames?.length && !asset.sources?.length) || /\.gif(?:$|[?#])/i.test(asset.path ?? '')) {this.failureReason='missing-or-unsupported-entry';return false;}
     const generation = this.generation;
+    if (this.container.dataset) {
+      this.container.dataset.mediaId = id;
+      this.container.dataset.mediaReady = 'false';
+      this.container.dataset.mediaPresentation = this.container.id === 'dispatcher-media' && id.startsWith('dispatcher') ? 'portrait'
+        : this.container.id === 'resident-media' && id.startsWith('angry_resident') ? 'resident'
+          : this.container.id === 'crew-media' && id === 'repair_crew' ? 'crew' : 'full';
+    }
     const video = asset.type === 'video';
     const element = document.createElement(video ? 'video' : 'img');
     if (element instanceof HTMLVideoElement) {
@@ -104,6 +116,7 @@ export class MediaPlayer {
       element.loop = false;
     } else element.alt = '';
     element.style.cssText = `position:absolute;inset:0;width:100%;height:100%;object-fit:${asset.placement === 'cover' ? 'cover' : 'contain'};pointer-events:none`;
+    if (this.container.id === 'crew-media' && id === 'repair_crew') element.style.setProperty('--crew-pan', '0%');
     this.element = element;
     const inferMime = (path: string) => /\.webm(?:$|[?#])/i.test(path) ? 'video/webm; codecs="vp9"' : 'video/mp4';
     const sources = video ? [
@@ -130,6 +143,7 @@ export class MediaPlayer {
       return false;
     }
     this.container.append(element);
+    if (this.container.dataset) this.container.dataset.mediaReady = 'true';
     this.asset = asset;
     this.complete = onComplete ?? null;
     this.elapsedMs = 0;
@@ -215,7 +229,16 @@ export class MediaPlayer {
     if (asset.type === 'frames' && asset.frames?.length) {
       const index = Math.floor(this.elapsedMs / 1_000 * (asset.fps || 12));
       const frame = asset.frames[Math.min(asset.frames.length - 1, index)];
-      if (frame && this.element.getAttribute('src') !== frame) this.element.src = frame;
+      if (frame && this.element.getAttribute('src') !== frame) {
+        this.element.src = frame;
+        if (this.container.id === 'crew-media' && asset.id === 'repair_crew') {
+          // The mobile viewport follows the crew from the van to the cabinet.
+          // Keep a fixed scale and vertical anchor; change only on a new frame.
+          const progress = Math.max(0, Math.min(1, (index - 8) / 12));
+          const pan = `${-100 * progress * progress * (3 - 2 * progress)}%`;
+          if (this.element.style.getPropertyValue('--crew-pan') !== pan) this.element.style.setProperty('--crew-pan', pan);
+        }
+      }
     }
     if (video && this.elapsedMs >= effectiveDuration + 5_000 && !asset.loop) { this.finish(generation); return; }
     if (!video && this.elapsedMs >= effectiveDuration) {
@@ -254,7 +277,7 @@ export class MediaPlayer {
   }
 
   skip(): void { this.finish(this.generation); }
-  async restart(): Promise<boolean> { return this.play(this.lastId, this.lastComplete); }
+  async restart(): Promise<boolean> { return this.play(this.lastId, this.lastComplete, this.lastOptions); }
 
   stop(): void {
     this.generation++;
@@ -263,6 +286,11 @@ export class MediaPlayer {
     cancelAnimationFrame(this.raf);
     this.complete = null;
     this.asset = null;
+    if (this.container.dataset) {
+      this.container.dataset.mediaReady = 'false';
+      delete this.container.dataset.mediaId;
+      delete this.container.dataset.mediaPresentation;
+    }
     this.paused = false;
     if (this.element instanceof HTMLVideoElement) { this.element.pause(); this.element.removeAttribute('src'); this.element.load(); }
     else this.element?.removeAttribute('src');

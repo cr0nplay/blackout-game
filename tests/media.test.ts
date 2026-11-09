@@ -69,6 +69,23 @@ describe('controlled media playback lifecycle', () => {
     expect(player.isPlaying).toBe(false);
   });
 
+  it('plays a looping reaction once without changing the manifest and preserves that choice on restart', async () => {
+    const idle = { ...manifest.assets[0]!, loop: true };
+    const shared: MediaManifest = { version: 1, assets: [idle] };
+    player.setManifest(shared);
+    await player.play('good', complete, { loop: false });
+    elements[0]!.dispatchEvent(new Event('ended'));
+    expect(complete).toHaveBeenCalledOnce();
+    expect(idle.loop).toBe(true);
+    await player.restart();
+    elements[1]!.dispatchEvent(new Event('ended'));
+    expect(complete).toHaveBeenCalledTimes(2);
+    await player.play('good', complete);
+    elements[2]!.dispatchEvent(new Event('ended'));
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(player.isPlaying).toBe(true);
+  });
+
   it('stops and removes old playback without invoking its callback on restart', async () => {
     await player.play('good', complete);
     const old = elements[0]!;

@@ -1,11 +1,18 @@
 import { BALANCE } from './game/config';
 
 export type InputAction = 'left' | 'right' | 'rotate' | 'soft' | 'hard' | 'pause' | 'restart';
+export type ControlMode = 'buttons' | 'gestures';
 
 interface Hold {
   action: 'left' | 'right' | 'soft';
   elapsed: number;
   next: number;
+}
+interface BoardGesture {
+  pointerId: number;
+  startX: number; startY: number; lastX: number; lastY: number; startedAt: number;
+  axis: 'horizontal' | 'vertical' | null;
+  horizontalStep: number; verticalStep: number;
 }
 
 const KEY_ACTIONS: Record<string, InputAction> = {
@@ -22,16 +29,28 @@ export class InputController {
   private captures = new Map<number, HTMLElement>();
   private removers: Array<() => void> = [];
   private disposed = false;
+  private controlMode: ControlMode = 'buttons';
+  private board: HTMLElement | null;
+  private oldBoardTouchAction: string;
+  private gesture: BoardGesture | null = null;
 
   constructor(
     private onAction: (action: InputAction) => void,
     private canPlay: () => boolean = () => true,
     private canPause: () => boolean = () => true,
   ) {
+    this.board = document.querySelector<HTMLElement>('#board-canvas');
+    this.oldBoardTouchAction = this.board?.style.touchAction ?? '';
+    if (this.board) {
+      this.board.dataset.controlMode = this.controlMode;
+      this.listen(this.board, 'pointerdown', this.gestureStart as EventListener);
+      this.listen(this.board, 'lostpointercapture', ((event: PointerEvent) => this.cancelGesture(event.pointerId)) as EventListener);
+    }
     this.listen(window, 'keydown', this.keyDown as EventListener);
     this.listen(window, 'keyup', this.keyUp as EventListener);
     this.listen(window, 'pointerup', this.pointerEnd as EventListener);
     this.listen(window, 'pointercancel', this.pointerEnd as EventListener);
+    this.listen(window, 'pointermove', this.gestureMove as EventListener);
     this.listen(window, 'blur', () => this.reset());
     this.listen(window, 'orientationchange', () => this.reset());
     this.listen(document, 'visibilitychange', () => { if (document.hidden) this.reset(); });
@@ -51,15 +70,85 @@ export class InputController {
         this.start(source, action);
       }) as EventListener);
       this.listen(button, 'lostpointercapture', ((event: PointerEvent) => this.endPointer(event.pointerId)) as EventListener);
-      // Enter/Space on a focused native button dispatches a click with detail=0.
+      // Keyboard/assistive activation has no pointer type. A real touch click
+      // can also have detail=0, but pointerdown already dispatched its action.
       this.listen(button, 'click', ((event: MouseEvent) => {
-        if (event.detail === 0 && this.allowed(action)) {
+        if (event.detail === 0 && !(event as PointerEvent).pointerType && this.allowed(action)) {
           event.preventDefault();
           this.onAction(action);
         }
       }) as EventListener);
       this.listen(button, 'contextmenu', event => event.preventDefault());
     }
+  }
+
+  setControlMode(mode: ControlMode): void {
+    if (this.disposed) return;
+    const next = mode === 'gestures' ? 'gestures' : 'buttons';
+    if (next !== this.controlMode) this.reset();
+    this.controlMode = next;
+    if (this.board) {
+      this.board.style.touchAction = next === 'gestures' ? 'none' : this.oldBoardTouchAction;
+      this.board.dataset.controlMode = next;
+    }
+  }
+
+  private gestureStart = (event: PointerEvent) => {
+    if (!this.board || this.controlMode !== 'gestures' || this.gesture || !this.allowed('rotate')) return;
+    if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return;
+    if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+    event.preventDefault();
+    const rect = this.board.getBoundingClientRect();
+    this.gesture = {
+      pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
+      lastX: event.clientX, lastY: event.clientY, startedAt: event.timeStamp, axis: null,
+      horizontalStep: Math.max(16, Math.min(48, rect.width / BALANCE.columns)),
+      verticalStep: Math.max(14, Math.min(40, rect.height / BALANCE.rows)),
+    };
+    try { this.board.setPointerCapture?.(event.pointerId); } catch { /* Touch may end before capture. */ }
+  };
+
+  private gestureMove = (event: PointerEvent) => {
+    const gesture = this.gesture;
+    if (!gesture || event.pointerId !== gesture.pointerId) return;
+    if (!this.allowed('rotate') || this.controlMode !== 'gestures') { this.cancelGesture(); return; }
+    if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+    event.preventDefault();
+    if (!gesture.axis) {
+      const x = Math.abs(event.clientX - gesture.startX), y = Math.abs(event.clientY - gesture.startY);
+      if (Math.max(x, y) < 8) return;
+      gesture.axis = x >= y ? 'horizontal' : 'vertical';
+    }
+    // A drag selects one axis. It can never accidentally become a hard drop.
+    if (gesture.axis === 'horizontal') {
+      let steps = 0;
+      while (steps < BALANCE.columns && Math.abs(event.clientX - gesture.lastX) >= gesture.horizontalStep && this.gesture === gesture && this.allowed('left')) {
+        steps++;
+        const direction = Math.sign(event.clientX - gesture.lastX);
+        gesture.lastX += direction * gesture.horizontalStep;
+        this.onAction(direction < 0 ? 'left' : 'right');
+      }
+      if (steps === BALANCE.columns) gesture.lastX = event.clientX;
+    } else {
+      // Upward movement only repositions the finger; it never rotates/drops.
+      if (event.clientY < gesture.lastY) gesture.lastY = event.clientY;
+      let steps = 0;
+      while (steps < BALANCE.rows && event.clientY - gesture.lastY >= gesture.verticalStep && this.gesture === gesture && this.allowed('soft')) {
+        steps++;
+        gesture.lastY += gesture.verticalStep;
+        this.onAction('soft');
+      }
+      if (steps === BALANCE.rows) gesture.lastY = event.clientY;
+    }
+  };
+
+  private cancelGesture(pointerId?: number): void {
+    const gesture = this.gesture;
+    if (!gesture || pointerId !== undefined && pointerId !== gesture.pointerId) return;
+    this.gesture = null;
+    try {
+      if (this.board?.hasPointerCapture?.(gesture.pointerId)) this.board.releasePointerCapture(gesture.pointerId);
+    } catch { /* Browser may have released the touch itself. */ }
   }
 
   private listen(target: EventTarget, name: string, handler: EventListener) {
@@ -130,7 +219,16 @@ export class InputController {
     next[1].next = next[1].action === previous[1].action ? previous[1].next : BALANCE.repeatDelayMs;
   }
 
-  private pointerEnd = (event: PointerEvent) => this.endPointer(event.pointerId);
+  private pointerEnd = (event: PointerEvent) => {
+    this.endPointer(event.pointerId);
+    const gesture = this.gesture;
+    if (!gesture || gesture.pointerId !== event.pointerId) return;
+    const tap = event.type === 'pointerup' && !gesture.axis
+      && Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) < 8
+      && event.timeStamp - gesture.startedAt >= 0 && event.timeStamp - gesture.startedAt <= 350;
+    this.cancelGesture(event.pointerId);
+    if (tap && this.controlMode === 'gestures' && this.allowed('rotate')) this.onAction('rotate');
+  };
 
   private endPointer(pointerId: number) {
     this.removeHold(`pointer:${pointerId}`);
@@ -162,6 +260,7 @@ export class InputController {
   }
 
   reset() {
+    this.cancelGesture();
     this.holds.clear();
     this.pressedKeys.clear();
     for (const pointerId of [...this.captures.keys()]) this.endPointer(pointerId);
@@ -172,5 +271,9 @@ export class InputController {
     this.reset();
     this.disposed = true;
     this.removers.splice(0).forEach(remove => remove());
+    if (this.board) {
+      this.board.style.touchAction = this.oldBoardTouchAction;
+      delete this.board.dataset.controlMode;
+    }
   }
 }

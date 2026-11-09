@@ -1,5 +1,6 @@
 import './style.css';
 import './update.css';
+import './v22.css';
 import { renderShell } from './ui/shell';
 import { LibraryPanels } from './ui/library';
 import { installFocusTrap } from './accessibility';
@@ -13,6 +14,7 @@ import { AudioManager, type SoundCue } from './systems/audio';
 import { loadSettings, saveSettings, loadProgress, saveProgress, recordAttempt } from './systems/storage';
 import { AttemptSession } from './systems/session';
 import { DialoguePool, RESTORATION_LINE } from './systems/dialogue';
+import { DispatcherReactions } from './systems/dispatcher';
 import { Typewriter, readingDuration } from './systems/text';
 import { MediaPlayer, loadManifest } from './systems/media';
 import { InputController, type InputAction as Action } from './input';
@@ -59,6 +61,10 @@ const residentMedia = new MediaPlayer(mediaLayer('resident-media',$('#district-s
 const dispatcherMedia = new MediaPlayer(mediaLayer('dispatcher-media',$('.dispatcher-portrait')));
 const outageMedia = new MediaPlayer(mediaLayer('outage-media',$('#district-scene')));
 const mediaPlayers = [media,crewMedia,residentMedia,dispatcherMedia,outageMedia];
+const dispatcherReactions = new DispatcherReactions(dispatcherMedia,visible=>{
+  $('.dispatcher-portrait').classList.toggle('has-media',visible);
+  if(visible&&state!=='playing')dispatcherMedia.pause();
+});
 let mediaAssetCount=0;
 for(const player of mediaPlayers) player.onCue = cue => audio.play(cue.sound as SoundCue);
 const library = new LibraryPanels($('#modal-layer'), { onClose:closeLibrary,audio,getSettings:()=>settings,progress,onProgress:()=>saveProgress(progress) });
@@ -73,6 +79,7 @@ void fetch('/media/voices.json').then(r=>r.json()).then(data=>{
 function voice(text:string){if(voiceFiles[text])void audio.playVoice(voiceFiles[text]);}
 engine.start('demo'); engine.drainEvents();
 const input = new InputController(action,()=>state==='playing'&&activeModal===null,()=>activeModal==='pause-modal'||activeModal===null&&(state==='playing'||state==='cutscene'));
+input.setControlMode(settings.controlMode);
 const game = createBoard(engine,director,tick);
 function boardScene(){return game.scene.getScene('schedule') as BoardScene;}
 function formatTime(ms:number){const seconds=Math.floor(ms/1000);return `${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`;}
@@ -100,12 +107,10 @@ function recordCurrent(outcome:'gameover'|'restart'|'menu'){
     if(lastAttemptId===attemptId){const message=error instanceof Error?error.message:'Не вдалося отримати підтвердження сервера.';text('#ranking-result-status',`Збережено локально. ${message}`);ranking.setSubmissionStatus(message,true);}
   });
 }
-function stopMedia(){mediaGeneration++;for(const p of mediaPlayers)p.stop();for(const e of document.querySelectorAll('.has-media'))e.classList.remove('has-media');}
-function playDispatcher(id='dispatcher'){
+function stopMedia(){mediaGeneration++;dispatcherReactions.stop();for(const p of mediaPlayers)if(p!==dispatcherMedia)p.stop();for(const e of document.querySelectorAll('.has-media'))e.classList.remove('has-media');}
+function playDispatcher(id='dispatcher_coffee'){
   if(!$('.dispatcher-portrait').getClientRects().length||settings.reducedEffects||state!=='playing')return;
-  $('.dispatcher-portrait').classList.remove('has-media');
-  const generation=mediaGeneration;
-  void dispatcherMedia.play(id).then(ok=>{if(generation!==mediaGeneration)return;$('.dispatcher-portrait').classList.toggle('has-media',ok);if(state!=='playing')dispatcherMedia.pause();});
+  dispatcherReactions.react(id);
 }
 function showDispatcher(line:string,animation='dispatcher_shrug'){
   writer.show($('#dispatcher-line'),`«${line}»`,{speed:settings.textSpeed,spaceReveals:false}); voice(line); playDispatcher(animation);
@@ -160,7 +165,7 @@ function pause(auto=false){
     modal('pause-modal');$('#pause-title').innerHTML=auto?'Диспетчер<br><em>відійшов.</em>':'Поки є час,<br><em>завари чай.</em>';
   }else if(state==='paused'&&!auto&&activeModal==='pause-modal'){
     startVersion++;startPending=false;
-    state=previousState;input.reset();for(const p of mediaPlayers)p.resume();document.body.classList.remove('frozen');$('#cutscene').classList.remove('suspended');modal(null);
+    state=previousState;input.reset();for(const p of mediaPlayers)p.resume();if(state==='playing')playDispatcher();document.body.classList.remove('frozen');$('#cutscene').classList.remove('suspended');modal(null);
   }
 }
 function openSettings(){if(state==='playing'||state==='cutscene')pause();settingsReturn=activeModal??'pause-modal';modal('settings-modal');syncSettings();}
@@ -185,6 +190,9 @@ function syncSettings(){
   $<HTMLInputElement>('#volume').value=String(settings.volume);text('#volume-value',`${Math.round(settings.volume*100)}%`);
   $<HTMLInputElement>('#voices').checked=settings.voices;$<HTMLInputElement>('#reduced').checked=settings.reducedEffects;
   $<HTMLInputElement>('#text-speed').value=String(settings.textSpeed);text('#text-speed-value',`${settings.textSpeed} симв/с`);
+  $<HTMLSelectElement>('#control-mode').value=settings.controlMode;
+  text('#input-mode-label',settings.controlMode==='gestures'?'ДОТИК ↻ · ТЯГНИ ↔ ↓':'ТВІЙ ХІД, ДИСПЕТЧЕРЕ.');
+  document.body.dataset.controlMode=settings.controlMode;
   $('#sound-toggle').classList.toggle('muted',settings.volume===0);document.body.classList.toggle('reduced',settings.reducedEffects);
 }
 function action(a:Action){
@@ -256,7 +264,7 @@ function finishCutscene(){
   if(sceneDone)return;sceneDone=true;sceneLoadPending=false;audio.stopAll();media.stop();writer.clear($('#cutscene-quote'));
   $('#cutscene-city').classList.remove('has-media','media-ended');$('#cutscene').hidden=true;
   if(state==='cutscene')state='playing';else if(state==='paused'&&previousState==='cutscene')previousState='playing';
-  if(state==='playing')for(const p of mediaPlayers)if(p!==media)p.resume();cityBoost=1800;$('#board-message').hidden=true;input.reset();updateUI();
+  if(state==='playing'){for(const p of mediaPlayers)if(p!==media)p.resume();playDispatcher();}cityBoost=1800;$('#board-message').hidden=true;input.reset();updateUI();
 }
 function updateScene(dt:number){
   sceneElapsed+=dt;$('#skip').hidden=sceneElapsed<BALANCE.cutsceneSkipAfterMs;
@@ -388,10 +396,11 @@ $('#crew-dismiss').onclick=()=>{if(state==='playing'&&director.canDismissCrew){r
 $('#sound-toggle').onclick=()=>{void audio.unlock();settings.volume=settings.volume>0?0:.45;audio.setVolume(settings.volume);syncSettings();persist();};
 $('#volume').oninput=()=>{settings.volume=Number($<HTMLInputElement>('#volume').value);void audio.unlock();audio.setVolume(settings.volume);syncSettings();persist();};
 $('#voices').onchange=()=>{settings.voices=$<HTMLInputElement>('#voices').checked;audio.setVoices(settings.voices);persist();};
+$('#control-mode').onchange=()=>{settings.controlMode=$<HTMLSelectElement>('#control-mode').value==='gestures'?'gestures':'buttons';input.setControlMode(settings.controlMode);syncSettings();persist();};
 $('#text-speed').oninput=()=>{settings.textSpeed=Number($<HTMLInputElement>('#text-speed').value);syncSettings();persist();};
 $('#reduced').onchange=()=>{
   settings.reducedEffects=$<HTMLInputElement>('#reduced').checked;
-  if(settings.reducedEffects){for(const p of mediaPlayers)p.stop();sceneHasMedia=false;sceneVideoEnded=false;sceneLoadPending=false;$('#cutscene-city').classList.remove('has-media','media-ended');for(const e of document.querySelectorAll('.has-media'))e.classList.remove('has-media');}
+  if(settings.reducedEffects){dispatcherReactions.stop();for(const p of mediaPlayers)p.stop();sceneHasMedia=false;sceneVideoEnded=false;sceneLoadPending=false;$('#cutscene-city').classList.remove('has-media','media-ended');for(const e of document.querySelectorAll('.has-media'))e.classList.remove('has-media');}
   else if(state==='playing')playDispatcher();syncSettings();persist();
 };
 listen(document,'keydown',((event:KeyboardEvent)=>{
@@ -421,8 +430,8 @@ function debug(command:string){
 }
 if(import.meta.env.DEV){
   for(const b of document.querySelectorAll<HTMLElement>('[data-debug]'))b.onclick=()=>debug(b.dataset.debug!);
-  Object.assign(window,{__BLACKOUT__:{engine,director,start,debug,get state(){return state;},get sceneCount(){return sceneCount;},tick,pause,settings,progress,openLibrary,closeLibrary,get sessionTimeMs(){return session.durationMs;},get lastAttemptId(){return lastAttemptId;},get mediaFailureReason(){return media.failureReason;},get mediaAssetCount(){return mediaAssetCount;}}});
+  Object.assign(window,{__BLACKOUT__:{engine,director,start,debug,get state(){return state;},get sceneCount(){return sceneCount;},tick,pause,settings,progress,openLibrary,closeLibrary,get sessionTimeMs(){return session.durationMs;},get lastAttemptId(){return lastAttemptId;},get mediaFailureReason(){return media.failureReason;},get mediaAssetCount(){return mediaAssetCount;},get dispatcherReaction(){return dispatcherReactions.activeReaction;},get dispatcherQueuedReaction(){return dispatcherReactions.queuedReaction;}}});
 }
-if(import.meta.hot)import.meta.hot.dispose(()=>{startVersion++;recordCurrent('menu');for(const cleanup of cleanups)cleanup();disposeFocusTrap();input.destroy();writer.dispose();library.dispose();ranking.dispose();feedback.dispose();audio.dispose();for(const p of mediaPlayers)p.dispose();game.destroy(true);});
+if(import.meta.hot)import.meta.hot.dispose(()=>{startVersion++;recordCurrent('menu');for(const cleanup of cleanups)cleanup();disposeFocusTrap();input.destroy();writer.dispose();library.dispose();ranking.dispose();feedback.dispose();dispatcherReactions.stop();audio.dispose();for(const p of mediaPlayers)p.dispose();game.destroy(true);});
 syncSettings();updateUI();
 if(rankingClient.shouldPrompt)openRanking(true);

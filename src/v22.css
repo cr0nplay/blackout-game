@@ -1,0 +1,5 @@
+#control-mode{width:100%;min-height:44px;padding:10px 12px;border:1px solid #677c9566;border-radius:5px;background:#172638;color:#e4edf8;font:inherit;font-size:12px;touch-action:manipulation}
+#control-mode:focus-visible{outline:2px solid var(--yellow);outline-offset:2px}
+#control-mode-hint{line-height:1.6}.menu-note>b{color:#b7c6d9;font-weight:500}
+#board-canvas[data-control-mode=gestures]{cursor:grab}
+#board-canvas[data-control-mode=gestures]:active{cursor:grabbing}

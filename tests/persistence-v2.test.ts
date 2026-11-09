@@ -15,7 +15,7 @@ describe('versioned local history and compatible settings', () => {
     const fake = storage();
     const old = JSON.stringify({ best: 840, volume: .2, voices: false, reducedEffects: true });
     fake.values.set(SETTINGS_KEY, old);
-    expect(loadSettings(fake)).toEqual({ best: 840, volume: .2, voices: false, reducedEffects: true, textSpeed: 22 });
+    expect(loadSettings(fake)).toEqual({ best: 840, volume: .2, voices: false, reducedEffects: true, textSpeed: 22, controlMode: 'buttons' });
     expect(loadProgress(fake)).toEqual(defaultProgress());
     expect(fake.values.get(SETTINGS_KEY)).toBe(old);
   });
@@ -25,6 +25,14 @@ describe('versioned local history and compatible settings', () => {
     fake.values.set(SETTINGS_KEY, JSON.stringify({ best: 12000, volume: .5 }));
     expect(saveSettings({ ...defaultSettings, best: 200, textSpeed: 15 }, fake)).toBe(true);
     expect(loadSettings(fake)).toMatchObject({ best: 12000, textSpeed: 15 });
+  });
+
+  it('round-trips gesture preference while unknown or old modes safely use buttons', () => {
+    const fake = storage();
+    fake.values.set(SETTINGS_KEY, JSON.stringify({ best: 12000, controlMode: 'unknown-mode' }));
+    expect(loadSettings(fake)).toMatchObject({ best: 12000, controlMode: 'buttons' });
+    expect(saveSettings({ ...defaultSettings, best: 200, controlMode: 'gestures' }, fake)).toBe(true);
+    expect(loadSettings(fake)).toMatchObject({ best: 12000, controlMode: 'gestures' });
   });
 
   it('clamps text speed and tolerates null, arrays and invalid JSON', () => {

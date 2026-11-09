@@ -1,4 +1,5 @@
 import { UI_BALANCE } from '../game/config';
+import type { ControlMode } from '../input';
 
 export interface Settings {
   best: number;
@@ -6,10 +7,11 @@ export interface Settings {
   voices: boolean;
   reducedEffects: boolean;
   textSpeed: number;
+  controlMode: ControlMode;
 }
 
 export const defaultSettings: Settings = {
-  best: 0, volume: 0.35, voices: true, reducedEffects: false, textSpeed: UI_BALANCE.textSpeedDefault,
+  best: 0, volume: 0.35, voices: true, reducedEffects: false, textSpeed: UI_BALANCE.textSpeedDefault, controlMode: 'buttons',
 };
 export const SETTINGS_KEY = 'blackout-schedule-v1';
 export const PROGRESS_KEY = 'blackout-history-v2';
@@ -31,6 +33,7 @@ function settingsFrom(value: unknown): Settings {
     reducedEffects: typeof data.reducedEffects === 'boolean' ? data.reducedEffects : defaultSettings.reducedEffects,
     textSpeed: typeof data.textSpeed === 'number' && Number.isFinite(data.textSpeed)
       ? Math.max(UI_BALANCE.textSpeedMin, Math.min(UI_BALANCE.textSpeedMax, Math.round(data.textSpeed))) : UI_BALANCE.textSpeedDefault,
+    controlMode: data.controlMode === 'gestures' ? 'gestures' : 'buttons',
   };
 }
 

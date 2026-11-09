@@ -120,9 +120,9 @@ describe('safe settings', () => {
   });
   it('validates stored values and round-trips the requested preferences', () => {
     expect(loadSettings({ getItem: () => JSON.stringify({ best: -2, volume: 6, voices: false, reducedEffects: true }) }))
-      .toEqual({ best: 0, volume: 1, voices: false, reducedEffects: true, textSpeed: 22 });
+      .toEqual({ best: 0, volume: 1, voices: false, reducedEffects: true, textSpeed: 22, controlMode: 'buttons' });
     let text = '';
-    const settings = { best: 4300, volume: 0.6, voices: false, reducedEffects: true, textSpeed: 22 };
+    const settings = { best: 4300, volume: 0.6, voices: false, reducedEffects: true, textSpeed: 22, controlMode: 'buttons' as const };
     expect(saveSettings(settings, { setItem: (_key, value) => { text = value; } })).toBe(true);
     expect(loadSettings({ getItem: () => text })).toEqual(settings);
   });
