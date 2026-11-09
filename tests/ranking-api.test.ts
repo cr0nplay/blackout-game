@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import migration from '../migrations/0001_leaderboard.sql?raw';
 import checkpointMigration from '../migrations/0002_verification_checkpoints.sql?raw';
 import feedbackMigration from '../migrations/0003_feedback.sql?raw';
+import feedbackRepliesMigration from '../migrations/0004_feedback_replies.sql?raw';
 import { handleApi, normalizeNickname, type D1Database, type D1Result, type D1Statement, type RankingEnv } from '../server/api';
 import { GameEngine } from '../src/game/engine';
 import { PREVIOUS_RULES_VERSION, RULES_VERSION } from '../src/ranking/replay';
@@ -12,7 +13,7 @@ import { PREVIOUS_RULES_VERSION, RULES_VERSION } from '../src/ranking/replay';
 class LocalD1 implements D1Database {
   sqlite = new DatabaseSync(':memory:');
   private batches = Promise.resolve();
-  constructor() { this.sqlite.exec('PRAGMA foreign_keys=ON'); this.sqlite.exec(migration); this.sqlite.exec(checkpointMigration); this.sqlite.exec(feedbackMigration); }
+  constructor() { this.sqlite.exec('PRAGMA foreign_keys=ON'); this.sqlite.exec(migration); this.sqlite.exec(checkpointMigration); this.sqlite.exec(feedbackMigration); this.sqlite.exec(feedbackRepliesMigration); }
   prepare(sql: string): D1Statement {
     const make = (values: unknown[] = []): D1Statement => ({
       bind: (...bound) => make(bound),
@@ -152,6 +153,76 @@ describe('private feedback inbox', () => {
     db.sqlite.exec('DROP TABLE feedback');
     expect((await request('feedback', { body: draft() })).response.status).toBe(503);
     expect((await request('health')).response.status).toBe(503);
+  });
+});
+
+describe('private feedback replies', () => {
+  const adminToken = 'ac'.repeat(32), receiptToken = 'bd'.repeat(32);
+  const adminHeaders = { Authorization: `Bearer ${adminToken}` };
+  const draft = () => ({ requestId: crypto.randomUUID(), type: 'idea', message: 'Додайте нову подію в наступному оновленні.', receiptToken });
+  beforeEach(() => { env.FEEDBACK_ADMIN_TOKEN = adminToken; });
+
+  it('requires owner authentication for reading and writing, and rejects cross-site requests', async () => {
+    const body = draft(); await request('feedback', { body });
+    expect((await request('feedback/admin')).response.status).toBe(401);
+    expect((await request('feedback/admin', { headers: { Authorization: `Bearer ${receiptToken}` } })).response.status).toBe(401);
+    expect((await request('feedback/admin', { body: { id: body.requestId, status: 'resolved', reply: 'Тест' } })).response.status).toBe(401);
+    expect((await request('feedback/admin', { headers: { ...adminHeaders, Origin: 'https://other.test' } })).response.status).toBe(403);
+    expect((await request('feedback/admin', { env: { DB: db } })).response.status).toBe(503);
+    const inbox = await request('feedback/admin', { headers: adminHeaders });
+    expect(inbox.response.status).toBe(200); expect(inbox.data.items).toHaveLength(1);
+    expect(JSON.stringify(inbox.data)).not.toMatch(/receipt_hash|receiptToken|bd{64}/);
+    expect(inbox.response.headers.get('Cache-Control')).toBe('no-store');
+  });
+
+  it('shows a saved reply only to its receipt owner and keeps replies out of public endpoints', async () => {
+    const body = draft(); await request('feedback', { body });
+    const saved = await request('feedback/admin', { headers: adminHeaders, body: { id: body.requestId, status: 'reviewed', reply: '  Дякуємо!\nРозглянемо для оновлення.  ' } });
+    expect(saved.response.status).toBe(200);
+    expect(saved.data.item).toMatchObject({ id: body.requestId, status: 'reviewed', reply: 'Дякуємо!\nРозглянемо для оновлення.', repliedAt: epoch });
+    const own = await request('feedback/status', { body: { receipts: [{ id: body.requestId, token: receiptToken }] } });
+    expect(own.data.items).toEqual([saved.data.item]);
+    expect((await request('feedback/status', { body: { receipts: [{ id: body.requestId, token: adminToken }] } })).data.items).toEqual([]);
+    expect((await request('feedback/status', { body: { receipts: [{ id: crypto.randomUUID(), token: receiptToken }] } })).data.items).toEqual([]);
+    expect((await request('feedback/status', { body: { receipts: [] } })).data.items).toEqual([]);
+    expect((await request('feedback')).response.status).toBe(405);
+    expect((await request('feedback/status')).response.status).toBe(405);
+    expect(JSON.stringify((await request('leaderboard')).data)).not.toContain('Розглянемо');
+  });
+
+  it('protects receipt identity across retries and never retroactively claims legacy anonymous submissions', async () => {
+    const body = draft(); expect((await request('feedback', { body })).response.status).toBe(201);
+    expect((await request('feedback', { body })).response.status).toBe(200);
+    expect((await request('feedback', { body: { ...body, receiptToken: adminToken } })).response.status).toBe(409);
+    expect((await request('feedback', { body: { ...body, receiptToken: undefined } })).response.status).toBe(409);
+    const legacy = { ...draft(), receiptToken: undefined }; await request('feedback', { body: legacy });
+    expect((await request('feedback', { body: { ...legacy, receiptToken } })).response.status).toBe(409);
+    expect((await request('feedback/status', { body: { receipts: [{ id: legacy.requestId, token: receiptToken }] } })).data.items).toEqual([]);
+    const hash = db.sqlite.prepare('SELECT receipt_hash FROM feedback WHERE id=?').get(body.requestId).receipt_hash;
+    expect(hash).toMatch(/^[0-9a-f]{64}$/); expect(hash).not.toBe(receiptToken);
+  });
+
+  it('validates bounded receipt batches and admin updates before modifying data', async () => {
+    const body = draft(); await request('feedback', { body });
+    for (const receipts of [null, [{ id: body.requestId, token: 'bad' }], [{ id: 'bad', token: receiptToken }], Array(51).fill({ id: body.requestId, token: receiptToken })]) {
+      expect((await request('feedback/status', { body: { receipts } })).response.status).toBe(400);
+    }
+    for (const values of [{ status: 'unknown' }, { reply: 'x'.repeat(2001) }, { reply: null }, { id: 'bad' }]) {
+      expect((await request('feedback/admin', { headers: adminHeaders, body: { id: body.requestId, status: 'reviewed', reply: 'Гарна ідея', ...values } })).response.status).toBe(400);
+    }
+    expect((await request('feedback/admin', { headers: adminHeaders, body: { id: crypto.randomUUID(), status: 'reviewed', reply: '' } })).response.status).toBe(404);
+    expect((await request('feedback', { body: { ...draft(), receiptToken: 'bad' } })).response.status).toBe(400);
+    const inbox = await request('feedback/admin', { headers: adminHeaders });
+    expect(inbox.data.items[0]).toMatchObject({ status: 'new', reply: null, repliedAt: null });
+  });
+
+  it('preserves the reply date on status-only edits and supports correcting or clearing a reply', async () => {
+    const body = draft(); await request('feedback', { body });
+    const update = (reply: string, status = 'reviewed') => request('feedback/admin', { headers: adminHeaders, body: { id: body.requestId, status, reply } });
+    expect((await update('Перша відповідь')).data.item.repliedAt).toBe(epoch);
+    now += 1000; expect((await update('Перша відповідь', 'resolved')).data.item.repliedAt).toBe(epoch);
+    expect((await update('Виправлена відповідь')).data.item.repliedAt).toBe(now);
+    expect((await update('')).data.item).toMatchObject({ reply: null, repliedAt: null });
   });
 });
 

@@ -27,6 +27,7 @@ test('a guest can send a bug report, with local validation and explicit server c
   expect(bodies).toHaveLength(1);
   expect(bodies[0]).toMatchObject({ type: 'bug', nickname: '', message: 'Після повернення до гри фігура не рухається.', website: '' });
   expect(bodies[0].requestId).toMatch(/^[0-9a-f-]{36}$/i);
+  expect(bodies[0].receiptToken).toMatch(/^[0-9a-f]{64}$/);
   await expect(page.locator('#feedback-message')).toHaveValue('');
 });
 
@@ -51,6 +52,98 @@ test('failed delivery preserves the draft and a retry reuses its request identif
   await expect(page.locator('#feedback-status')).toContainText('Повідомлення отримано');
   expect(bodies).toHaveLength(2);
   expect(bodies[1].requestId).toBe(bodies[0].requestId);
+  expect(bodies[1].receiptToken).toBe(bodies[0].receiptToken);
+});
+
+test('private developer replies survive reload, use receipt authentication, and display user text safely', async ({ page }) => {
+  let submitted: Record<string, string> = {};
+  let refreshFails = false;
+  const reply = '<img src=x onerror="window.replyExecuted=true"> Додамо у наступному оновленні.';
+  await page.route('**/api/feedback', async route => {
+    submitted = route.request().postDataJSON();
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('blackout-feedback-receipts-v1') ?? '[]'));
+    expect(saved).toEqual([expect.objectContaining({ id: submitted.requestId, token: submitted.receiptToken, accepted: false })]);
+    await route.fulfill({ status: 201, json: { accepted: true, id: submitted.requestId } });
+  });
+  await page.route('**/api/feedback/status', async route => {
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().url()).not.toContain(submitted.receiptToken);
+    expect(route.request().postDataJSON()).toEqual({ receipts: [{ id: submitted.requestId, token: submitted.receiptToken }] });
+    if (refreshFails) { await route.abort('internetdisconnected'); return; }
+    await route.fulfill({ status: 200, json: { items: [{ id: submitted.requestId, kind: 'idea', nickname: '', message: submitted.message, createdAt: Date.now(), status: 'reviewed', reply, repliedAt: Date.now() }] } });
+  });
+  await page.goto('/'); await page.locator('#menu-feedback').click();
+  await page.locator('#feedback-message').fill('<script>window.messageExecuted=true</script> Додайте ще подій.');
+  await page.locator('#feedback-submit').click();
+  await expect(page.locator('#feedback-status')).toContainText('Повідомлення отримано');
+  await page.reload(); await page.locator('#menu-feedback').click(); await page.locator('#feedback-tab-history').click();
+  await expect(page.locator('.feedback-developer-reply p')).toHaveText(reply);
+  await expect(page.locator('.feedback-history-state')).toHaveText('На розгляді');
+  await expect(page.locator('.feedback-history-message')).toHaveText(submitted.message);
+  expect(await page.locator('#feedback-history img, #feedback-history script').count()).toBe(0);
+  refreshFails = true; await page.locator('#feedback-refresh').click();
+  await expect(page.locator('#feedback-history-status')).toContainText('Попередні відповіді залишилися');
+  await expect(page.locator('.feedback-developer-reply p')).toHaveText(reply);
+});
+
+test('an unconfirmed submission can be recovered after reload without changing its receipt', async ({ page }) => {
+  const bodies: Record<string, string>[] = [];
+  await page.route('**/api/feedback', async route => {
+    const body = route.request().postDataJSON(); bodies.push(body);
+    if (bodies.length === 1) { await route.abort('internetdisconnected'); return; }
+    await route.fulfill({ status: 200, json: { accepted: true, id: body.requestId } });
+  });
+  await page.route('**/api/feedback/status', route => route.fulfill({ status: 200, json: { items: [] } }));
+  await page.goto('/'); await page.locator('#menu-feedback').click();
+  await page.locator('#feedback-message').fill('Помилка повторюється після закриття діалогу.');
+  await page.locator('#feedback-submit').click();
+  await expect(page.locator('#feedback-status')).toContainText('Текст збережений у формі');
+  await page.reload(); await page.locator('#menu-feedback').click(); await page.locator('#feedback-tab-history').click();
+  await expect(page.locator('#feedback-history-status')).toHaveText('Відповіді оновлено.');
+  await expect(page.locator('.feedback-history-state')).toHaveText('Доставку не підтверджено');
+  await page.locator('.feedback-history-retry').click();
+  await expect(page.locator('#feedback-message')).toHaveValue(bodies[0].message);
+  await page.locator('#feedback-submit').click();
+  await expect(page.locator('#feedback-status')).toContainText('Повідомлення отримано');
+  expect(bodies[1]).toEqual(bodies[0]);
+});
+
+test('blocked browser storage keeps receipts for this session and warns honestly', async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) { if (key === 'blackout-feedback-receipts-v1') throw new DOMException('Blocked', 'QuotaExceededError'); original.call(this, key, value); };
+  });
+  let submitted: Record<string, string> = {};
+  await page.route('**/api/feedback', async route => {
+    submitted = route.request().postDataJSON();
+    await route.fulfill({ status: 201, json: { accepted: true, id: submitted.requestId } });
+  });
+  await page.route('**/api/feedback/status', route => route.fulfill({ status: 200, json: { items: [{ id: submitted.requestId, kind: 'idea', nickname: '', message: submitted.message, createdAt: Date.now(), status: 'new', reply: 'Дякуємо за ідею!', repliedAt: Date.now() }] } }));
+  await page.goto('/'); await page.locator('#menu-feedback').click();
+  await page.locator('#feedback-message').fill('Додайте режим щоденного графіка для гравців.');
+  await page.locator('#feedback-submit').click();
+  await expect(page.locator('#feedback-status')).toContainText('Повідомлення отримано');
+  await expect(page.locator('#feedback-storage-warning')).toContainText('лише до закриття');
+  await page.locator('#feedback-tab-history').click();
+  await expect(page.locator('.feedback-developer-reply p')).toHaveText('Дякуємо за ідею!');
+});
+
+test('saving a report preserves receipts added by another open tab', async ({ page, context }) => {
+  await page.goto('/'); await page.locator('#menu-feedback').click();
+  const another = await context.newPage(); await another.goto('/');
+  const prior = { id: '6a81277b-ce85-4432-96f1-167245949b91', token: 'a'.repeat(64), kind: 'idea', nickname: '', message: 'Ідея з іншої відкритої вкладки.', createdAt: Date.now() - 1000, accepted: true };
+  await another.evaluate(receipt => localStorage.setItem('blackout-feedback-receipts-v1', JSON.stringify([receipt])), prior);
+  let submittedId = '';
+  await page.route('**/api/feedback', async route => {
+    const body = route.request().postDataJSON(); submittedId = body.requestId;
+    await route.fulfill({ status: 201, json: { accepted: true, id: body.requestId } });
+  });
+  await page.locator('#feedback-message').fill('Ідея з першої відкритої вкладки.');
+  await page.locator('#feedback-submit').click();
+  await expect(page.locator('#feedback-status')).toContainText('Повідомлення отримано');
+  const saved = await another.evaluate(() => JSON.parse(localStorage.getItem('blackout-feedback-receipts-v1') ?? '[]'));
+  expect(saved).toEqual([prior, expect.objectContaining({ id: submittedId, accepted: true })]);
+  await another.close();
 });
 
 test('opening feedback pauses gameplay, and closing it returns to the pause screen', async ({ page }) => {

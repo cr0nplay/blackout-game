@@ -20,6 +20,7 @@ export interface RankingEnv {
   DB?: D1Database;
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
+  FEEDBACK_ADMIN_TOKEN?: string;
 }
 export interface ApiOptions {
   now?: () => number;
@@ -34,6 +35,14 @@ interface GameSession {
 interface AttemptRow {
   id: string; player_id: string; nickname?: string; score: number; lines: number;
   max_combo: number; duration_ms: number; created_at: number; place?: number;
+}
+interface FeedbackRow {
+  id: string; kind: string; nickname: string; message: string; created_at: number;
+  status: string; reply: string; replied_at: number | null; receipt_hash: string | null;
+}
+function feedbackItem(row: FeedbackRow) {
+  return { id: row.id, kind: row.kind, nickname: row.nickname, message: row.message,
+    createdAt: row.created_at, status: row.status, reply: row.reply || null, repliedAt: row.replied_at, canReadReply: row.receipt_hash !== null };
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -174,17 +183,59 @@ export async function handleApi(request: Request, env: RankingEnv, options: ApiO
     if (!db) fail(503, 'DATABASE_UNAVAILABLE', 'Онлайн-рейтинг тимчасово недоступний. Локальна гра працює.');
     if (path === '/api/health' && request.method === 'GET') {
       // A schema probe detects a missing migration without exposing bindings or rows.
-      await db.prepare('SELECT p.id, s.verification_sequence, a.replay_hash, r.key, f.id FROM players p LEFT JOIN game_sessions s ON 0 LEFT JOIN attempts a ON 0 LEFT JOIN rate_limits r ON 0 LEFT JOIN feedback f ON 0 LIMIT 1').first();
+      await db.prepare('SELECT p.id, s.verification_sequence, a.replay_hash, r.key, f.receipt_hash, f.reply, f.replied_at FROM players p LEFT JOIN game_sessions s ON 0 LEFT JOIN attempts a ON 0 LEFT JOIN rate_limits r ON 0 LEFT JOIN feedback f ON 0 LIMIT 1').first();
       return json({ ok: true, rulesVersion: RULES_VERSION });
     }
-    const known = ['/api/player', '/api/leaderboard', '/api/attempts', '/api/sessions', '/api/results', '/api/feedback'];
+    const known = ['/api/player', '/api/leaderboard', '/api/attempts', '/api/sessions', '/api/results', '/api/feedback', '/api/feedback/status', '/api/feedback/admin'];
     if (!known.includes(path)) fail(404, 'NOT_FOUND', 'Такого API не існує.');
-    const allowedMethods = path === '/api/sessions' ? ['GET', 'POST'] : ['/api/leaderboard', '/api/attempts'].includes(path) ? ['GET'] : ['POST'];
+    const allowedMethods = ['/api/sessions', '/api/feedback/admin'].includes(path) ? ['GET', 'POST'] : ['/api/leaderboard', '/api/attempts'].includes(path) ? ['GET'] : ['POST'];
     if (!allowedMethods.includes(request.method)) return json({ error: { code: 'METHOD_NOT_ALLOWED', message: 'Цей метод не підтримується.' } }, 405, { Allow: allowedMethods.join(', ') });
     const ipHash = await sha256(`blackout-ip-v1:${request.headers.get('CF-Connecting-IP') ?? 'local'}`);
     // Every request costs one atomic counter increment, before parsing large replays.
     await rate(db, `request:${ipHash}`, 1200, 60_000, now);
     await db.prepare('DELETE FROM rate_limits WHERE expires_at <= ?').bind(now).run();
+    if (path === '/api/feedback/admin') {
+      checkOrigin(request);
+      await rate(db, `feedback-admin:${ipHash}`, 60, 60_000, now);
+      const secret = env.FEEDBACK_ADMIN_TOKEN ?? '';
+      if (!TOKEN.test(secret)) fail(503, 'ADMIN_UNAVAILABLE', 'Панель розробника ще не налаштована.');
+      const supplied = request.headers.get('Authorization')?.replace(/^Bearer /, '') ?? '';
+      // Compare fixed-length digests without an early exit on matching prefixes.
+      const expectedHash = await sha256(secret), actualHash = await sha256(supplied.slice(0, 256));
+      let mismatch = 0;
+      for (let i = 0; i < expectedHash.length; i++) mismatch |= expectedHash.charCodeAt(i) ^ actualHash.charCodeAt(i);
+      if (mismatch || !TOKEN.test(supplied)) fail(401, 'ADMIN_AUTH_REQUIRED', 'Невірний ключ доступу розробника.');
+      if (request.method === 'GET') {
+        const rows = await db.prepare('SELECT * FROM feedback ORDER BY created_at DESC, id DESC LIMIT 100').all<FeedbackRow>();
+        return json({ items: (rows.results ?? []).map(feedbackItem) });
+      }
+      const body = await readBody(request);
+      if (typeof body.id !== 'string' || !UUID.test(body.id)) fail(400, 'INVALID_REQUEST_ID', 'Оберіть звернення.');
+      if (typeof body.status !== 'string' || !['new', 'reviewed', 'resolved'].includes(body.status)) fail(400, 'INVALID_STATUS', 'Оберіть статус звернення.');
+      if (typeof body.reply !== 'string') fail(400, 'INVALID_REPLY', 'Введіть текст відповіді.');
+      const reply = body.reply.normalize('NFKC').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim();
+      if (Array.from(reply).length > 2000) fail(400, 'INVALID_REPLY', 'Відповідь має містити не більше 2000 символів.');
+      const saved = await db.prepare('UPDATE feedback SET status = ?, replied_at = CASE WHEN reply = ? THEN replied_at ELSE ? END, reply = ? WHERE id = ?')
+        .bind(body.status, reply, reply ? now : null, reply, body.id).run();
+      if (saved.meta?.changes !== 1) fail(404, 'FEEDBACK_NOT_FOUND', 'Звернення не знайдено.');
+      const row = await db.prepare('SELECT * FROM feedback WHERE id = ?').bind(body.id).first<FeedbackRow>();
+      return json({ item: feedbackItem(row!) });
+    }
+    if (path === '/api/feedback/status') {
+      await rate(db, `feedback-status:${ipHash}`, 60, 60_000, now);
+      const body = await readBody(request);
+      if (!Array.isArray(body.receipts) || body.receipts.length > 50) fail(400, 'INVALID_RECEIPTS', 'Передайте не більше 50 ключів звернень.');
+      const pairs: { id: string; hash: string }[] = [];
+      for (const value of body.receipts) {
+        const receipt = object(value);
+        if (typeof receipt.id !== 'string' || !UUID.test(receipt.id) || typeof receipt.token !== 'string' || !TOKEN.test(receipt.token)) fail(400, 'INVALID_RECEIPTS', 'Невірний ключ звернення.');
+        if (!pairs.some(pair => pair.id === receipt.id)) pairs.push({ id: receipt.id, hash: await sha256(receipt.token) });
+      }
+      if (!pairs.length) return json({ items: [] });
+      const rows = await db.prepare(`SELECT * FROM feedback WHERE ${pairs.map(() => '(id = ? AND receipt_hash = ?)').join(' OR ')} ORDER BY created_at DESC, id DESC`)
+        .bind(...pairs.flatMap(pair => [pair.id, pair.hash])).all<FeedbackRow>();
+      return json({ items: (rows.results ?? []).map(feedbackItem) });
+    }
     if (path === '/api/feedback') {
       const body = await readBody(request);
       if (typeof body.requestId !== 'string' || !UUID.test(body.requestId)) fail(400, 'INVALID_REQUEST_ID', 'Не вдалося підготувати повідомлення. Оновіть сторінку.');
@@ -194,17 +245,19 @@ export async function handleApi(request: Request, env: RankingEnv, options: ApiO
       const message = body.message.normalize('NFKC').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim();
       if (Array.from(message).length < 10 || Array.from(message).length > 2000) fail(400, 'INVALID_MESSAGE', 'Повідомлення має містити від 10 до 2000 символів.');
       const nickname = body.nickname === undefined || typeof body.nickname === 'string' && !body.nickname.trim() ? '' : normalizeNickname(body.nickname);
-      type StoredFeedback = { kind: string; nickname: string; message: string };
-      const existing = await db.prepare('SELECT kind, nickname, message FROM feedback WHERE id = ?').bind(body.requestId).first<StoredFeedback>();
-      const matches = (value: StoredFeedback | null) => value !== null && value.kind === body.type && value.nickname === nickname && value.message === message;
+      if (body.receiptToken !== undefined && (typeof body.receiptToken !== 'string' || !TOKEN.test(body.receiptToken))) fail(400, 'INVALID_RECEIPT', 'Не вдалося підготувати ключ звернення.');
+      const receiptHash = typeof body.receiptToken === 'string' ? await sha256(body.receiptToken) : null;
+      type StoredFeedback = { kind: string; nickname: string; message: string; receipt_hash: string | null };
+      const existing = await db.prepare('SELECT kind, nickname, message, receipt_hash FROM feedback WHERE id = ?').bind(body.requestId).first<StoredFeedback>();
+      const matches = (value: StoredFeedback | null) => value !== null && value.kind === body.type && value.nickname === nickname && value.message === message && value.receipt_hash === receiptHash;
       if (existing) {
         if (!matches(existing)) fail(409, 'FEEDBACK_ID_REUSED', 'Це повідомлення вже змінено. Надішліть його ще раз.');
         return json({ accepted: true, id: body.requestId });
       }
       await rate(db, `feedback:${ipHash}`, 5, 600_000, now);
-      const saved = await db.prepare('INSERT INTO feedback (id, kind, nickname, message, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING').bind(body.requestId, body.type, nickname, message, now).run();
+      const saved = await db.prepare('INSERT INTO feedback (id, kind, nickname, message, created_at, receipt_hash) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING').bind(body.requestId, body.type, nickname, message, now, receiptHash).run();
       if (saved.meta?.changes !== 1) {
-        const duplicate = await db.prepare('SELECT kind, nickname, message FROM feedback WHERE id = ?').bind(body.requestId).first<StoredFeedback>();
+        const duplicate = await db.prepare('SELECT kind, nickname, message, receipt_hash FROM feedback WHERE id = ?').bind(body.requestId).first<StoredFeedback>();
         if (!matches(duplicate)) fail(409, 'FEEDBACK_ID_REUSED', 'Це повідомлення вже змінено. Надішліть його ще раз.');
       }
       return json({ accepted: true, id: body.requestId }, saved.meta?.changes === 1 ? 201 : 200);
