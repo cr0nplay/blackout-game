@@ -19,6 +19,7 @@ import { InputController, type InputAction as Action } from './input';
 import { BoardScene, createBoard } from './view';
 import { RankingClient, type OnlineSession } from './ranking/client';
 import { RankingPanel } from './ui/ranking';
+import { FeedbackPanel } from './ui/feedback';
 import { ReplayRecorder, RULES_VERSION } from './ranking/replay';
 
 const $ = <T extends HTMLElement = HTMLElement>(selector:string) => document.querySelector<T>(selector)!;
@@ -41,6 +42,7 @@ let state:State = 'menu', previousState:State = 'playing';
 let activeModal:string|null = 'menu', settingsReturn = 'menu', libraryReturn = 'menu';
 let gameMode:'play'|'demo' = 'play', lastAttemptId:string|null = null;
 let rankingReturn='menu', startPending=false, startVersion=0;
+let feedbackReturn='menu';
 let rankedSession:OnlineSession|null=null, replay:ReplayRecorder|null=null;
 let bubbleRemaining = 0, toastRemaining = 0, clearRemaining = 0, promiseMinutes = 15;
 let cityBoost = 0, uiClock = 0, crewLeaveRemaining = 0, crewReplyRemaining = 0, nextReaction = 0;
@@ -61,6 +63,7 @@ let mediaAssetCount=0;
 for(const player of mediaPlayers) player.onCue = cue => audio.play(cue.sound as SoundCue);
 const library = new LibraryPanels($('#modal-layer'), { onClose:closeLibrary,audio,getSettings:()=>settings,progress,onProgress:()=>saveProgress(progress) });
 const ranking = new RankingPanel($('#modal-layer'),{client:rankingClient,onClose:closeRanking,onLocalRecords:()=>{closeRanking();openLibrary('records');}});
+const feedback = new FeedbackPanel($('#modal-layer'),{onClose:closeFeedback,getNickname:()=>rankingClient.player?.nickname??''});
 const disposeFocusTrap = installFocusTrap();
 const mediaReady=loadManifest().then(manifest=>{mediaAssetCount=manifest.assets.length;for(const p of mediaPlayers)p.setManifest(manifest);void library.initialize(manifest);});
 let voiceFiles:Record<string,string>={};
@@ -172,6 +175,11 @@ function openRanking(profileOnly=false){
   library.stop();audio.stopAll();ranking.show({profileOnly});modal('ranking-modal');
 }
 function closeRanking(){ranking.hide();modal(rankingReturn);}
+function openFeedback(){
+  if(state==='playing'||state==='cutscene')pause();feedbackReturn=activeModal??'pause-modal';
+  library.stop();audio.stopAll();feedback.show();modal('feedback-modal');
+}
+function closeFeedback(){feedback.hide();modal(feedbackReturn);}
 function libraryVisible(){return activeModal==='gallery-modal'||activeModal==='records-modal';}
 function syncSettings(){
   $<HTMLInputElement>('#volume').value=String(settings.volume);text('#volume-value',`${Math.round(settings.volume*100)}%`);
@@ -374,6 +382,7 @@ for(const id of ['settings-open','menu-settings','pause-settings'])$('#'+id).onc
 for(const id of ['menu-gallery','header-gallery','pause-gallery'])$('#'+id).onclick=()=>openLibrary('gallery');
 for(const id of ['menu-records','header-records','pause-records','over-records'])$('#'+id).onclick=()=>openLibrary('records');
 for(const id of ['menu-ranking','header-ranking','pause-ranking','over-ranking'])$('#'+id).onclick=()=>openRanking();
+for(const id of ['menu-feedback','header-feedback','pause-feedback','over-feedback'])$('#'+id).onclick=openFeedback;
 $('#settings-close').onclick=closeSettings;$('#skip').onclick=finishCutscene;$('#dispatcher-interact').onclick=interactDispatcher;$('#crew-interact').onclick=interactCrew;
 $('#crew-dismiss').onclick=()=>{if(state==='playing'&&director.canDismissCrew){replay?.action('dismissCrew');if(director.dismissCrew()){handleDirectorEvents();updateUI();}}};
 $('#sound-toggle').onclick=()=>{void audio.unlock();settings.volume=settings.volume>0?0:.45;audio.setVolume(settings.volume);syncSettings();persist();};
@@ -389,6 +398,7 @@ listen(document,'keydown',((event:KeyboardEvent)=>{
   if(event.code==='Escape'&&activeModal==='settings-modal'){event.preventDefault();event.stopImmediatePropagation();closeSettings();}
   else if(event.code==='Escape'&&libraryVisible()){event.preventDefault();event.stopImmediatePropagation();closeLibrary();}
   else if(event.code==='Escape'&&activeModal==='ranking-modal'){event.preventDefault();event.stopImmediatePropagation();closeRanking();}
+  else if(event.code==='Escape'&&activeModal==='feedback-modal'){event.preventDefault();event.stopImmediatePropagation();closeFeedback();}
 }) as EventListener);
 function hidden(){input.reset();if(libraryVisible())library.pause();else pause(true);}
 listen(document,'visibilitychange',()=>{if(document.hidden)hidden();else if(libraryVisible())library.resume();});
@@ -413,6 +423,6 @@ if(import.meta.env.DEV){
   for(const b of document.querySelectorAll<HTMLElement>('[data-debug]'))b.onclick=()=>debug(b.dataset.debug!);
   Object.assign(window,{__BLACKOUT__:{engine,director,start,debug,get state(){return state;},get sceneCount(){return sceneCount;},tick,pause,settings,progress,openLibrary,closeLibrary,get sessionTimeMs(){return session.durationMs;},get lastAttemptId(){return lastAttemptId;},get mediaFailureReason(){return media.failureReason;},get mediaAssetCount(){return mediaAssetCount;}}});
 }
-if(import.meta.hot)import.meta.hot.dispose(()=>{startVersion++;recordCurrent('menu');for(const cleanup of cleanups)cleanup();disposeFocusTrap();input.destroy();writer.dispose();library.dispose();ranking.dispose();audio.dispose();for(const p of mediaPlayers)p.dispose();game.destroy(true);});
+if(import.meta.hot)import.meta.hot.dispose(()=>{startVersion++;recordCurrent('menu');for(const cleanup of cleanups)cleanup();disposeFocusTrap();input.destroy();writer.dispose();library.dispose();ranking.dispose();feedback.dispose();audio.dispose();for(const p of mediaPlayers)p.dispose();game.destroy(true);});
 syncSettings();updateUI();
 if(rankingClient.shouldPrompt)openRanking(true);

@@ -174,10 +174,10 @@ export async function handleApi(request: Request, env: RankingEnv, options: ApiO
     if (!db) fail(503, 'DATABASE_UNAVAILABLE', 'Онлайн-рейтинг тимчасово недоступний. Локальна гра працює.');
     if (path === '/api/health' && request.method === 'GET') {
       // A schema probe detects a missing migration without exposing bindings or rows.
-      await db.prepare('SELECT p.id, s.verification_sequence, a.replay_hash, r.key FROM players p LEFT JOIN game_sessions s ON 0 LEFT JOIN attempts a ON 0 LEFT JOIN rate_limits r ON 0 LIMIT 1').first();
+      await db.prepare('SELECT p.id, s.verification_sequence, a.replay_hash, r.key, f.id FROM players p LEFT JOIN game_sessions s ON 0 LEFT JOIN attempts a ON 0 LEFT JOIN rate_limits r ON 0 LEFT JOIN feedback f ON 0 LIMIT 1').first();
       return json({ ok: true, rulesVersion: RULES_VERSION });
     }
-    const known = ['/api/player', '/api/leaderboard', '/api/attempts', '/api/sessions', '/api/results'];
+    const known = ['/api/player', '/api/leaderboard', '/api/attempts', '/api/sessions', '/api/results', '/api/feedback'];
     if (!known.includes(path)) fail(404, 'NOT_FOUND', 'Такого API не існує.');
     const allowedMethods = path === '/api/sessions' ? ['GET', 'POST'] : ['/api/leaderboard', '/api/attempts'].includes(path) ? ['GET'] : ['POST'];
     if (!allowedMethods.includes(request.method)) return json({ error: { code: 'METHOD_NOT_ALLOWED', message: 'Цей метод не підтримується.' } }, 405, { Allow: allowedMethods.join(', ') });
@@ -185,6 +185,30 @@ export async function handleApi(request: Request, env: RankingEnv, options: ApiO
     // Every request costs one atomic counter increment, before parsing large replays.
     await rate(db, `request:${ipHash}`, 1200, 60_000, now);
     await db.prepare('DELETE FROM rate_limits WHERE expires_at <= ?').bind(now).run();
+    if (path === '/api/feedback') {
+      const body = await readBody(request);
+      if (typeof body.requestId !== 'string' || !UUID.test(body.requestId)) fail(400, 'INVALID_REQUEST_ID', 'Не вдалося підготувати повідомлення. Оновіть сторінку.');
+      if (body.type !== 'idea' && body.type !== 'bug') fail(400, 'INVALID_FEEDBACK_TYPE', 'Оберіть пропозицію або повідомлення про помилку.');
+      if (body.website !== undefined && (typeof body.website !== 'string' || body.website.trim())) fail(400, 'INVALID_FEEDBACK', 'Не вдалося прийняти повідомлення.');
+      if (typeof body.message !== 'string') fail(400, 'INVALID_MESSAGE', 'Напишіть повідомлення від 10 до 2000 символів.');
+      const message = body.message.normalize('NFKC').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim();
+      if (Array.from(message).length < 10 || Array.from(message).length > 2000) fail(400, 'INVALID_MESSAGE', 'Повідомлення має містити від 10 до 2000 символів.');
+      const nickname = body.nickname === undefined || typeof body.nickname === 'string' && !body.nickname.trim() ? '' : normalizeNickname(body.nickname);
+      type StoredFeedback = { kind: string; nickname: string; message: string };
+      const existing = await db.prepare('SELECT kind, nickname, message FROM feedback WHERE id = ?').bind(body.requestId).first<StoredFeedback>();
+      const matches = (value: StoredFeedback | null) => value !== null && value.kind === body.type && value.nickname === nickname && value.message === message;
+      if (existing) {
+        if (!matches(existing)) fail(409, 'FEEDBACK_ID_REUSED', 'Це повідомлення вже змінено. Надішліть його ще раз.');
+        return json({ accepted: true, id: body.requestId });
+      }
+      await rate(db, `feedback:${ipHash}`, 5, 600_000, now);
+      const saved = await db.prepare('INSERT INTO feedback (id, kind, nickname, message, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING').bind(body.requestId, body.type, nickname, message, now).run();
+      if (saved.meta?.changes !== 1) {
+        const duplicate = await db.prepare('SELECT kind, nickname, message FROM feedback WHERE id = ?').bind(body.requestId).first<StoredFeedback>();
+        if (!matches(duplicate)) fail(409, 'FEEDBACK_ID_REUSED', 'Це повідомлення вже змінено. Надішліть його ще раз.');
+      }
+      return json({ accepted: true, id: body.requestId }, saved.meta?.changes === 1 ? 201 : 200);
+    }
     if (path === '/api/player') {
       const existing = await authenticate(request, db, true);
       await rate(db, existing ? `rename:${existing.id}` : `register:${ipHash}`, existing ? 1 : 10, existing ? 60_000 : 3_600_000, now);

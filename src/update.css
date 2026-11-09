@@ -13,6 +13,7 @@
 .dispatcher-portrait.reacting{animation:dispatcher-react .38s ease-out}.dispatcher-portrait>span:last-of-type{font-weight:400}
 [data-typing=true]{cursor:pointer}[data-typing=true]:after{content:'▌';color:#c6a94e;font-size:.9em;animation:text-caret .8s steps(1) infinite}
 .speech-bubble[data-typing=true]:after{content:'';font-size:inherit;animation:none;color:inherit}
+@media(max-width:600px){#header-records{display:none}}
 #dispatcher-line{cursor:pointer;min-height:34px}#dispatcher-line:focus-visible{outline:1px solid #fbd33266;outline-offset:3px}
 .next-card.forecast-changed{animation:forecast-glitch .55s ease-out;border-color:#fbd332;box-shadow:0 0 20px #fbd33220}
 .event-card[data-kind=forecast]{border-color:#7978b780}.board-frame{will-change:auto}

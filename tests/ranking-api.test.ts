@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import migration from '../migrations/0001_leaderboard.sql?raw';
 import checkpointMigration from '../migrations/0002_verification_checkpoints.sql?raw';
+import feedbackMigration from '../migrations/0003_feedback.sql?raw';
 import { handleApi, normalizeNickname, type D1Database, type D1Result, type D1Statement, type RankingEnv } from '../server/api';
 import { GameEngine } from '../src/game/engine';
 import { PREVIOUS_RULES_VERSION, RULES_VERSION } from '../src/ranking/replay';
@@ -11,7 +12,7 @@ import { PREVIOUS_RULES_VERSION, RULES_VERSION } from '../src/ranking/replay';
 class LocalD1 implements D1Database {
   sqlite = new DatabaseSync(':memory:');
   private batches = Promise.resolve();
-  constructor() { this.sqlite.exec('PRAGMA foreign_keys=ON'); this.sqlite.exec(migration); this.sqlite.exec(checkpointMigration); }
+  constructor() { this.sqlite.exec('PRAGMA foreign_keys=ON'); this.sqlite.exec(migration); this.sqlite.exec(checkpointMigration); this.sqlite.exec(feedbackMigration); }
   prepare(sql: string): D1Statement {
     const make = (values: unknown[] = []): D1Statement => ({
       bind: (...bound) => make(bound),
@@ -102,6 +103,57 @@ async function insertAttempt(player: Credentials, score: number, date: number, s
 
 beforeEach(() => { db = new LocalD1(); env = { DB: db }; now = epoch; });
 afterEach(() => { db.sqlite.close(); vi.restoreAllMocks(); });
+
+describe('private feedback inbox', () => {
+  const draft = (values: Record<string, unknown> = {}) => ({ requestId: crypto.randomUUID(), type: 'idea', message: 'Додайте щоденну зміну з окремим рейтингом.', nickname: '', website: '', ...values });
+
+  it('accepts anonymous ideas and named bug reports without creating a player or exposing the inbox', async () => {
+    const idea = await request('feedback', { body: draft() });
+    expect(idea.response.status).toBe(201); expect(idea.data.accepted).toBe(true);
+    const bug = draft({ type: 'bug', nickname: "О'Браєн", message: "  На телефоні не працює поворот.\nКнопка не реагує після паузи.  " });
+    expect((await request('feedback', { body: bug })).response.status).toBe(201);
+    const stored = db.sqlite.prepare('SELECT * FROM feedback WHERE id=?').get(bug.requestId);
+    expect(stored).toMatchObject({ kind: 'bug', nickname: "О'Браєн", message: bug.message.trim(), status: 'new', created_at: epoch });
+    expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM players').get().n).toBe(0);
+    expect((await request('feedback')).response.status).toBe(405);
+    expect(JSON.stringify(idea.data)).not.toContain('щоденну');
+  });
+
+  it('validates the payload and honeypot before writing any report', async () => {
+    for (const values of [{ type: 'spam' }, { requestId: 'not-a-uuid' }, { message: 'замало' }, { message: 'x'.repeat(2001) }, { nickname: '<script>' }, { nickname: 123 }, { website: 'https://spam.invalid' }, { message: '\u0000'.repeat(12) }]) {
+      expect((await request('feedback', { body: draft(values) })).response.status).toBe(400);
+    }
+    expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM feedback').get().n).toBe(0);
+    const rejected = await request('feedback', { body: draft(), headers: { Origin: 'https://other.test' } });
+    expect(rejected.response.status).toBe(403);
+  });
+
+  it('acknowledges a lost-response retry once and rejects reuse for different content', async () => {
+    const body = draft();
+    const responses = await Promise.all([request('feedback', { body }), request('feedback', { body })]);
+    expect(responses.map(r => r.response.status).sort()).toEqual([200, 201]);
+    expect((await request('feedback', { body })).data).toEqual({ accepted: true, id: body.requestId });
+    const reused = await request('feedback', { body: { ...body, message: 'Це вже інше повідомлення про гру.' } });
+    expect(reused.response.status).toBe(409); expect(reused.data.error.code).toBe('FEEDBACK_ID_REUSED');
+    expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM feedback').get().n).toBe(1);
+  });
+
+  it('limits new reports per IP, allows retries at the limit and resets the window', async () => {
+    const first = draft(); expect((await request('feedback', { body: first })).response.status).toBe(201);
+    for (let i = 0; i < 4; i++) expect((await request('feedback', { body: draft() })).response.status).toBe(201);
+    const limited = await request('feedback', { body: draft() });
+    expect(limited.response.status).toBe(429); expect(limited.response.headers.get('Retry-After')).toBe('600');
+    expect((await request('feedback', { body: first })).response.status).toBe(200);
+    now += 600_001;
+    expect((await request('feedback', { body: draft() })).response.status).toBe(201);
+  });
+
+  it('fails without a migration instead of returning a false confirmation', async () => {
+    db.sqlite.exec('DROP TABLE feedback');
+    expect((await request('feedback', { body: draft() })).response.status).toBe(503);
+    expect((await request('health')).response.status).toBe(503);
+  });
+});
 
 describe('D1-backed ranking API', () => {
   it('serves health/config, omits secret keys and fails closed on partial Turnstile configuration', async () => {
