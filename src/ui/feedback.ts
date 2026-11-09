@@ -4,6 +4,7 @@ import { normalizeNickname } from '../ranking/client';
 interface FeedbackPanelOptions {
   onClose: () => void;
   getNickname: () => string;
+  onOpenHistory?: () => void;
 }
 type FeedbackType = 'idea' | 'bug';
 type FeedbackStatus = 'new' | 'reviewed' | 'resolved';
@@ -22,6 +23,8 @@ interface FeedbackItem extends Omit<Receipt, 'token' | 'accepted'> {
   repliedAt: number | null;
 }
 const RECEIPTS_KEY = 'blackout-feedback-receipts-v1';
+const READ_KEY = 'blackout-feedback-read-v1';
+interface ReadReply { id: string; fingerprint: string; readAt: number }
 const isId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 const isToken = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const statusLabels: Record<FeedbackStatus, string> = { new: 'Нове', reviewed: 'На розгляді', resolved: 'Вирішено' };
@@ -40,6 +43,17 @@ export class FeedbackPanel {
   private receipts: Receipt[] = [];
   private historyItems = new Map<string, FeedbackItem>();
   private historyVisible = false;
+  private readReplies = new Map<string, ReadReply>();
+  private notification: HTMLButtonElement;
+  private pollTimer: number;
+  private initialCheck: number;
+  private notificationObserver: MutationObserver;
+  private onFocus = () => { void this.checkReplies(); };
+  private onVisibility = () => { if (document.hidden) this.historyController?.abort(); else void this.checkReplies(); };
+  private onStorage = (event: StorageEvent) => {
+    if (event.key === READ_KEY || event.key === null) { this.mergeReadReplies(); this.updateNotifications(); }
+    if (event.key === RECEIPTS_KEY || event.key === null) void this.checkReplies();
+  };
   private node = <T extends HTMLElement = HTMLElement>(selector: string): T => this.element.querySelector<T>(selector)!;
 
   constructor(host: HTMLElement, private options: FeedbackPanelOptions) {
@@ -81,6 +95,24 @@ export class FeedbackPanel {
     for (const radio of this.element.querySelectorAll<HTMLInputElement>('[name="feedback-type"]')) radio.onchange = () => { this.updateType(); this.changed(); };
     this.updateType();
     this.readReceipts();
+    this.mergeReadReplies();
+    this.notification = document.createElement('button');
+    this.notification.id = 'feedback-notification'; this.notification.type = 'button';
+    this.notification.hidden = true; this.notification.setAttribute('aria-live', 'polite');
+    this.notification.onclick = () => this.options.onOpenHistory?.();
+    document.body.append(this.notification);
+    const positionNotification = () => {
+      const target = document.querySelector<HTMLElement>('#modal-layer:not([hidden]) > section:not([hidden])') ?? document.body;
+      if (this.notification.parentElement !== target) target.append(this.notification);
+    };
+    this.notificationObserver = new MutationObserver(positionNotification);
+    this.notificationObserver.observe(host, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
+    positionNotification();
+    window.addEventListener('focus', this.onFocus);
+    window.addEventListener('storage', this.onStorage);
+    document.addEventListener('visibilitychange', this.onVisibility);
+    this.pollTimer = window.setInterval(() => { void this.checkReplies(); }, 60_000);
+    this.initialCheck = window.setTimeout(() => { void this.checkReplies(); }, 0);
   }
 
   show(): void {
@@ -92,6 +124,78 @@ export class FeedbackPanel {
   }
 
   hide(): void { this.element.hidden = true; this.historyController?.abort(); }
+
+  showHistory(): void {
+    const alreadySelected = this.historyVisible;
+    this.show();
+    if (!alreadySelected) this.selectTab(true);
+  }
+
+  getReceipts(): { id: string; token: string }[] {
+    this.mergeReceipts();
+    return this.receipts.filter(receipt => receipt.accepted).map(({ id, token }) => ({ id, token }));
+  }
+
+  /** Checks in the background without stealing focus, pausing play or showing network errors. */
+  private async checkReplies(): Promise<void> {
+    if (this.disposed || document.hidden || this.historyController) return;
+    this.mergeReceipts();
+    if (this.receipts.length) await this.refreshHistory(true);
+  }
+
+  private fingerprint(item: FeedbackItem): string { return JSON.stringify([item.repliedAt, item.reply]); }
+
+  private isUnread(item: FeedbackItem): boolean {
+    if (!item.reply) return false;
+    const seen = this.readReplies.get(item.id);
+    if (!seen) return true;
+    if (seen.fingerprint === this.fingerprint(item)) return false;
+    try {
+      const timestamp = JSON.parse(seen.fingerprint)?.[0];
+      // A different tab may have already read a newer version than this tab cached.
+      if (typeof timestamp === 'number' && typeof item.repliedAt === 'number' && timestamp > item.repliedAt) return false;
+    } catch { /* A malformed marker must not suppress a new reply. */ }
+    return true;
+  }
+
+  private mergeReadReplies(): void {
+    try {
+      const rows: unknown = JSON.parse(localStorage.getItem(READ_KEY) ?? '[]');
+      if (!Array.isArray(rows)) return;
+      for (const value of rows.slice(-50)) {
+        if (!value || typeof value !== 'object') continue;
+        const row = value as Partial<ReadReply>;
+        if (!isId(row.id) || typeof row.fingerprint !== 'string' || row.fingerprint.length > 16_100 || typeof row.readAt !== 'number' || !Number.isFinite(row.readAt)) continue;
+        if ((this.readReplies.get(row.id)?.readAt ?? -1) <= row.readAt) this.readReplies.set(row.id, row as ReadReply);
+      }
+    } catch { /* Read markers still work for this open page when storage is unavailable. */ }
+  }
+
+  private markRepliesRead(): void {
+    if (this.element.hidden || !this.historyVisible || document.hidden) return;
+    this.mergeReadReplies();
+    for (const item of this.historyItems.values()) if (item.reply) {
+      const previous = this.readReplies.get(item.id);
+      if (this.isUnread(item)) this.readReplies.set(item.id, { id: item.id, fingerprint: this.fingerprint(item), readAt: Math.max(Date.now(), (previous?.readAt ?? 0) + 1) });
+    }
+    const known = new Set(this.receipts.map(item => item.id));
+    this.readReplies = new Map([...this.readReplies].filter(([id]) => known.has(id)).slice(-50));
+    try { localStorage.setItem(READ_KEY, JSON.stringify([...this.readReplies.values()])); }
+    catch { this.setStorageUnavailable(); }
+  }
+
+  private updateNotifications(): void {
+    this.mergeReadReplies();
+    const unread = [...this.historyItems.values()].filter(item => this.isUnread(item)).length;
+    this.notification.hidden = unread === 0;
+    this.notification.textContent = unread === 1 ? '✉ Є відповідь розробника · Відкрити →' : `✉ Нових відповідей: ${unread} · Відкрити →`;
+    for (const id of ['menu-feedback', 'header-feedback', 'pause-feedback', 'over-feedback']) {
+      const button = document.getElementById(id);
+      if (!button) continue;
+      if (unread) { button.dataset.feedbackUnread = String(unread); button.setAttribute('aria-description', `Непрочитаних відповідей: ${unread}`); }
+      else { delete button.dataset.feedbackUnread; button.removeAttribute('aria-description'); }
+    }
+  }
 
   private readReceipts(): void {
     let raw: string | null;
@@ -126,6 +230,9 @@ export class FeedbackPanel {
     }
     // Another open tab may have submitted a report since this panel was created.
     this.receipts = [...merged.values()].sort((left, right) => left.createdAt - right.createdAt).slice(-50);
+    const known = new Set(this.receipts.map(receipt => receipt.id));
+    for (const id of this.historyItems.keys()) if (!known.has(id)) this.historyItems.delete(id);
+    for (const id of this.readReplies.keys()) if (!known.has(id)) this.readReplies.delete(id);
   }
 
   private setStorageUnavailable(): void {
@@ -192,14 +299,15 @@ export class FeedbackPanel {
     }
   }
 
-  private async refreshHistory(): Promise<void> {
+  private async refreshHistory(silent = false): Promise<void> {
     this.historyController?.abort();
     this.mergeReceipts(); this.renderHistory();
     if (this.disposed || !this.receipts.length) { this.renderHistory(); this.node('#feedback-history-status').textContent = ''; return; }
     const controller = new AbortController(); this.historyController = controller;
     const timeout = window.setTimeout(() => controller.abort(), 15_000);
     const button = this.node<HTMLButtonElement>('#feedback-refresh'); button.disabled = true;
-    const status = this.node('#feedback-history-status'); status.textContent = 'Перевіряємо відповіді…'; status.dataset.error = 'false';
+    const status = this.node('#feedback-history-status');
+    if (!silent) { status.textContent = 'Перевіряємо відповіді…'; status.dataset.error = 'false'; }
     const known = new Set(this.receipts.map(receipt => receipt.id));
     try {
       const response = await fetch('/api/feedback/status', {
@@ -210,16 +318,19 @@ export class FeedbackPanel {
       const result = await response.json().catch(() => null) as { items?: unknown; error?: { message?: unknown } } | null;
       if (!response.ok || !Array.isArray(result?.items)) throw new Error(typeof result?.error?.message === 'string' ? result.error.message : 'Не вдалося перевірити відповіді. Спробуй оновити ще раз.');
       if (this.disposed || controller.signal.aborted) return;
+      let newlyAccepted = false;
       for (const value of result.items) {
         if (!value || typeof value !== 'object') continue;
         const item = value as Partial<FeedbackItem>;
         if (!isId(item.id) || !known.has(item.id) || !['new', 'reviewed', 'resolved'].includes(item.status ?? '') || typeof item.message !== 'string' || item.message.length > 8000 || (item.reply !== null && (typeof item.reply !== 'string' || item.reply.length > 8000))) continue;
         this.historyItems.set(item.id, item as FeedbackItem);
-        const receipt = this.receipts.find(entry => entry.id === item.id); if (receipt) receipt.accepted = true;
+        const receipt = this.receipts.find(entry => entry.id === item.id); if (receipt) { newlyAccepted ||= !receipt.accepted; receipt.accepted = true; }
       }
-      this.saveReceipts(); this.renderHistory(); status.textContent = 'Відповіді оновлено.';
+      this.saveReceipts(); this.renderHistory(); this.markRepliesRead(); this.updateNotifications();
+      if (newlyAccepted) this.element.dispatchEvent(new CustomEvent('feedback-receipts-changed'));
+      if (!silent) status.textContent = 'Відповіді оновлено.';
     } catch (error) {
-      if (this.disposed || this.historyController !== controller) return;
+      if (this.disposed || this.historyController !== controller || silent) return;
       status.textContent = controller.signal.aborted ? 'Сервер не встиг відповісти. Спробуй оновити ще раз.' : error instanceof Error && !(error instanceof TypeError) ? error.message : 'Не вдалося з’єднатися із сервером. Попередні відповіді залишилися на екрані.';
       status.dataset.error = 'true';
     } finally {
@@ -305,6 +416,7 @@ export class FeedbackPanel {
       if (this.disposed) return;
       const receipt = this.receipts.find(entry => entry.id === requestId); if (receipt) receipt.accepted = true;
       this.saveReceipts();
+      this.element.dispatchEvent(new CustomEvent('feedback-receipts-changed'));
       this.node<HTMLTextAreaElement>('#feedback-message').value = '';
       this.node<HTMLInputElement>('#feedback-website').value = '';
       this.requestId = null; this.receiptToken = null; this.draftSignature = ''; this.updateCount();
@@ -326,6 +438,11 @@ export class FeedbackPanel {
     this.disposed = true;
     this.controller?.abort(); this.controller = null;
     this.historyController?.abort(); this.historyController = null;
+    clearInterval(this.pollTimer); clearTimeout(this.initialCheck);
+    window.removeEventListener('focus', this.onFocus); window.removeEventListener('storage', this.onStorage);
+    document.removeEventListener('visibilitychange', this.onVisibility);
+    this.notificationObserver.disconnect();
+    this.notification.remove();
     this.element.remove();
   }
 }

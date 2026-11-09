@@ -16,6 +16,7 @@
     "pages:deploy": "wrangler pages deploy dist --project-name blackout-game --branch main"
   },
   "dependencies": {
+    "@block65/webcrypto-web-push": "2.0.0",
     "phaser": "3.90.0"
   },
   "devDependencies": {

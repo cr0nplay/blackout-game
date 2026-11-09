@@ -6,6 +6,7 @@ import migration from '../migrations/0001_leaderboard.sql?raw';
 import checkpointMigration from '../migrations/0002_verification_checkpoints.sql?raw';
 import feedbackMigration from '../migrations/0003_feedback.sql?raw';
 import feedbackRepliesMigration from '../migrations/0004_feedback_replies.sql?raw';
+import feedbackPushMigration from '../migrations/0005_feedback_push.sql?raw';
 import { handleApi, normalizeNickname, type D1Database, type D1Result, type D1Statement, type RankingEnv } from '../server/api';
 import { GameEngine } from '../src/game/engine';
 import { PREVIOUS_RULES_VERSION, RULES_VERSION } from '../src/ranking/replay';
@@ -13,7 +14,7 @@ import { PREVIOUS_RULES_VERSION, RULES_VERSION } from '../src/ranking/replay';
 class LocalD1 implements D1Database {
   sqlite = new DatabaseSync(':memory:');
   private batches = Promise.resolve();
-  constructor() { this.sqlite.exec('PRAGMA foreign_keys=ON'); this.sqlite.exec(migration); this.sqlite.exec(checkpointMigration); this.sqlite.exec(feedbackMigration); this.sqlite.exec(feedbackRepliesMigration); }
+  constructor() { this.sqlite.exec('PRAGMA foreign_keys=ON'); this.sqlite.exec(migration); this.sqlite.exec(checkpointMigration); this.sqlite.exec(feedbackMigration); this.sqlite.exec(feedbackRepliesMigration); this.sqlite.exec(feedbackPushMigration); }
   prepare(sql: string): D1Statement {
     const make = (values: unknown[] = []): D1Statement => ({
       bind: (...bound) => make(bound),
@@ -223,6 +224,112 @@ describe('private feedback replies', () => {
     now += 1000; expect((await update('Перша відповідь', 'resolved')).data.item.repliedAt).toBe(epoch);
     expect((await update('Виправлена відповідь')).data.item.repliedAt).toBe(now);
     expect((await update('')).data.item).toMatchObject({ reply: null, repliedAt: null });
+  });
+});
+
+describe('private Web Push subscriptions', () => {
+  const receiptToken = 'ba'.repeat(32), adminToken = 'cd'.repeat(32);
+  let subscription: { endpoint: string; expirationTime: null; keys: { p256dh: string; auth: string } };
+  const encode = (buffer: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const report = () => ({ requestId: crypto.randomUUID(), type: 'idea', message: 'Зробіть нові події для диспетчера.', receiptToken });
+  beforeEach(async () => {
+    const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    const jwk = await crypto.subtle.exportKey('jwk', keys.privateKey);
+    env.FEEDBACK_VAPID_PUBLIC_KEY = encode(await crypto.subtle.exportKey('raw', keys.publicKey));
+    env.FEEDBACK_VAPID_PRIVATE_KEY = jwk.d!; env.FEEDBACK_VAPID_SUBJECT = 'https://game.test'; env.FEEDBACK_ADMIN_TOKEN = adminToken;
+    const client = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+    subscription = { endpoint: 'https://fcm.googleapis.com/fcm/send/unit-test', expirationTime: null, keys: { p256dh: encode(await crypto.subtle.exportKey('raw', client.publicKey)), auth: encode(crypto.getRandomValues(new Uint8Array(16))) } };
+  });
+  const adminReply = (id: string, reply: string, fetcher: typeof fetch) => request('feedback/admin', { body: { id, reply, status: 'reviewed' }, headers: { Authorization: `Bearer ${adminToken}` }, fetch: fetcher });
+
+  it('exposes only the public VAPID key and requires verified receipt possession to subscribe', async () => {
+    const config = await request('feedback/push/config');
+    expect(config.data).toEqual({ publicKey: env.FEEDBACK_VAPID_PUBLIC_KEY });
+    expect((await request('feedback/push/config', { env: { DB: db } })).data).toEqual({ publicKey: null });
+    const body = report(); await request('feedback', { body });
+    expect((await request('feedback/push', { body: { receipts: [{ id: body.requestId, token: adminToken }], subscription } })).response.status).toBe(403);
+    expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM feedback_push_subscriptions').get().n).toBe(0);
+    const authorized = { receipts: [{ id: body.requestId, token: receiptToken }], subscription };
+    expect((await request('feedback/push', { body: authorized })).response.status).toBe(200);
+    expect((await request('feedback/push', { body: authorized })).response.status).toBe(200);
+    expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM feedback_push_links').get().n).toBe(1);
+    expect((await request('feedback/push', { body: authorized, headers: { Origin: 'https://other.test' } })).response.status).toBe(403);
+  });
+
+  it('rejects arbitrary network targets and malformed keys, without storing them', async () => {
+    const body = report(); await request('feedback', { body }); const receipts = [{ id: body.requestId, token: receiptToken }];
+    for (const endpoint of ['http://fcm.googleapis.com/send', 'https://127.0.0.1/internal', 'https://fcm.googleapis.com.evil.test/send', 'https://fcm.googleapis.com:8443/send', 'https://user@fcm.googleapis.com/send']) {
+      expect((await request('feedback/push', { body: { receipts, subscription: { ...subscription, endpoint } } })).response.status).toBe(400);
+    }
+    expect((await request('feedback/push', { body: { receipts, subscription: { ...subscription, keys: { ...subscription.keys, auth: 'bad' } } } })).response.status).toBe(400);
+    const invalidPoint = encode(new Uint8Array([4, ...Array(64).fill(0)]));
+    expect((await request('feedback/push', { body: { receipts, subscription: { ...subscription, keys: { ...subscription.keys, p256dh: invalidPoint } } } })).response.status).toBe(400);
+    expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM feedback_push_subscriptions').get().n).toBe(0);
+  });
+
+  it('sends encrypted generic notifications only for a new or changed reply and removes expired subscriptions', async () => {
+    const body = report(); await request('feedback', { body });
+    await request('feedback/push', { body: { receipts: [{ id: body.requestId, token: receiptToken }], subscription } });
+    const fetcher = vi.fn(async () => new Response('', { status: 201 }));
+    expect((await adminReply(body.requestId, 'Секретна відповідь для автора', fetcher)).response.status).toBe(200);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [target, payload] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
+    expect(target).toBe(subscription.endpoint); expect(payload.redirect).toBe('manual');
+    const headers = new Headers(payload.headers); expect(headers.get('Content-Encoding')).toBe('aes128gcm'); expect(headers.get('Authorization')).toMatch(/^vapid /);
+    expect(new Uint8Array(payload.body as ArrayBuffer).length).toBe(4096);
+    expect(new TextDecoder().decode(payload.body as ArrayBuffer)).not.toContain('Секретна відповідь');
+    await adminReply(body.requestId, 'Секретна відповідь для автора', fetcher); expect(fetcher).toHaveBeenCalledTimes(1);
+    fetcher.mockImplementation(async () => new Response('', { status: 410 }));
+    await adminReply(body.requestId, 'Виправлена відповідь', fetcher); expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM feedback_push_subscriptions').get().n).toBe(0);
+    expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM feedback_push_links').get().n).toBe(0);
+  });
+
+  it('keeps the reply saved when push delivery fails, and allows receipt-authenticated unsubscribe', async () => {
+    const body = report(); await request('feedback', { body }); const receipts = [{ id: body.requestId, token: receiptToken }];
+    await request('feedback/push', { body: { receipts, subscription } });
+    const fetcher = vi.fn(async () => { throw new Error('offline'); });
+    const saved = await adminReply(body.requestId, 'Відповідь збережена попри збій push', fetcher);
+    expect(saved.response.status).toBe(200); expect(saved.data.item.reply).toBe('Відповідь збережена попри збій push');
+    expect((await request('feedback/push', { body: { receipts, subscription: null, endpoint: subscription.endpoint } })).data).toEqual({ accepted: true });
+    expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM feedback_push_subscriptions').get().n).toBe(0);
+  });
+
+  it('supports 50 authorized receipts in bounded SQL and unsubscribes only the receipts presented', async () => {
+    const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(receiptToken))), value => value.toString(16).padStart(2, '0')).join('');
+    const receipts = Array.from({ length: 50 }, () => ({ id: crypto.randomUUID(), token: receiptToken }));
+    for (const receipt of receipts) db.sqlite.prepare('INSERT INTO feedback(id,kind,message,created_at,receipt_hash) VALUES(?,?,?,?,?)').run(receipt.id, 'idea', 'Додайте новий режим гри.', epoch, hash);
+    expect((await request('feedback/push', { body: { receipts, subscription } })).response.status).toBe(200);
+    expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM feedback_push_links').get().n).toBe(50);
+    expect((await request('feedback/push', { body: { receipts: receipts.slice(0, 1), subscription: null, endpoint: subscription.endpoint } })).response.status).toBe(200);
+    expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM feedback_push_links').get().n).toBe(49);
+    expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM feedback_push_subscriptions').get().n).toBe(1);
+    expect((await request('feedback/push', { body: { receipts: receipts.slice(1), subscription: null, endpoint: subscription.endpoint } })).response.status).toBe(200);
+    expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM feedback_push_subscriptions').get().n).toBe(0);
+  });
+
+  it('caps devices without acknowledging an unlinked subscription or leaving an orphan', async () => {
+    const body = report(); await request('feedback', { body }); const receipts = [{ id: body.requestId, token: receiptToken }];
+    for (let i = 0; i < 10; i++) {
+      expect((await request('feedback/push', { body: { receipts, subscription: { ...subscription, endpoint: `${subscription.endpoint}-${i}` } } })).response.status).toBe(200);
+    }
+    expect((await request('feedback/push', { body: { receipts, subscription: { ...subscription, endpoint: `${subscription.endpoint}-0` } } })).response.status).toBe(200);
+    expect((await request('feedback/push', { body: { receipts, subscription: { ...subscription, endpoint: `${subscription.endpoint}-11` } } })).response.status).toBe(429);
+    expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM feedback_push_links').get().n).toBe(10);
+    expect(db.sqlite.prepare('SELECT COUNT(*) AS n FROM feedback_push_subscriptions').get().n).toBe(10);
+  });
+
+  it('schedules delivery with waitUntil so the saved reply returns before a slow push service', async () => {
+    const body = report(); await request('feedback', { body });
+    await request('feedback/push', { body: { receipts: [{ id: body.requestId, token: receiptToken }], subscription } });
+    let finish!: (response: Response) => void;
+    const fetcher = vi.fn(() => new Promise<Response>(resolve => { finish = resolve; }));
+    const deliveries: Promise<unknown>[] = [];
+    const response = await handleApi(new Request('https://game.test/api/feedback/admin', { method: 'POST', headers: { ...headers(), Authorization: `Bearer ${adminToken}` }, body: JSON.stringify({ id: body.requestId, reply: 'Відповідь без затримки push-сервісу', status: 'reviewed' }) }), env,
+      { now: () => now, fetch: fetcher, waitUntil: promise => deliveries.push(promise) });
+    expect(response.status).toBe(200); expect(deliveries).toHaveLength(1);
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+    finish(new Response('', { status: 201 })); await Promise.all(deliveries);
   });
 });
 

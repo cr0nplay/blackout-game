@@ -12,3 +12,8 @@
 /admin-feedback.html
   Cache-Control: no-cache
   X-Robots-Tag: noindex, nofollow
+/feedback-sw.js
+  Cache-Control: no-cache
+  Service-Worker-Allowed: /
+/manifest.webmanifest
+  Cache-Control: no-cache
